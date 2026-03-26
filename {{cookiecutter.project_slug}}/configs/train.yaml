@@ -1,0 +1,31 @@
+defaults:
+  - hydra: default
+  - trainer: default
+  - callbacks:
+      - learning_rate_monitor
+      - model_checkpoint_best
+      - model_checkpoint_last
+      - model_checkpoint_step
+      - rich
+      - tqdm
+  - logger: wandb
+  - data: ???
+  - pipelines@pre_pipeline: ???
+  - pipelines@post_pipeline: ???
+  - networks: ???
+  - train_module: ???
+  - _self_
+
+exp_name: ${now:%Y-%m-%d}_${now:%H-%M-%S}
+logging_level: DEBUG
+seed: 0
+num_workers: 8
+batch_size: 16
+
+ckpt_path: null
+compile: true
+
+logger:
+  tags:
+    - surrogate
+    - train
