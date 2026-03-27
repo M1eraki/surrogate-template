@@ -1,7 +1,3 @@
-hydra:
-  searchpath:
-    - file://${hydra:runtime.cwd}/configs
-
 run:
   dir: data/models/${exp_name}
 

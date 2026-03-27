@@ -100,6 +100,34 @@ class TrainingModule(pl.LightningModule):
 
         self.epsilon = epsilon
 
+    def state_dict(
+            self,
+            *args: object,
+            **kwargs: object,
+    ) -> dict:
+        r'''
+        Return the state dictionary with compiled-module
+        prefixes removed.
+
+        When ``torch.compile`` wraps ``self.network``,
+        state-dict keys acquire an ``_orig_mod.`` infix
+        (e.g. ``network._orig_mod.linear.weight``).  This
+        override strips that infix so that checkpoints are
+        always saved with clean ``network.*`` keys,
+        ensuring compatibility with forecast-time loading.
+
+        Returns
+        -------
+        dict
+            State dictionary with ``._orig_mod`` removed
+            from all keys.
+        '''
+        raw = super().state_dict(*args, **kwargs)
+        return {
+            key.replace("._orig_mod", ""): value
+            for key, value in raw.items()
+        }
+
     def on_train_batch_end(self, *args, **kwargs) -> None:
         r'''
         Callback method called at the end of each training batch. This method
@@ -246,11 +274,35 @@ class TrainingModule(pl.LightningModule):
             {"params": wd_params, "weight_decay": self.weight_decay},
             {"params": nowd_params, "weight_decay": 0.0}
         ], lr=self.lr, betas=(0.9, 0.99))
-        scheduler = torch.optim.lr_scheduler.CosineAnnealingWarmRestarts(
-            optimizer=optimizer,
-            T_0=self.total_steps,
-            eta_min=1E-6,
-        )
+        remaining_steps = self.total_steps - self.lr_warmup_steps
+        if self.lr_warmup_steps > 0 and remaining_steps > 0:
+            warmup_scheduler = torch.optim.lr_scheduler.LinearLR(
+                optimizer=optimizer,
+                start_factor=1E-3,
+                total_iters=self.lr_warmup_steps,
+            )
+            cosine_scheduler = torch.optim.lr_scheduler.CosineAnnealingLR(
+                optimizer=optimizer,
+                T_max=remaining_steps,
+                eta_min=1E-6,
+            )
+            scheduler = torch.optim.lr_scheduler.SequentialLR(
+                optimizer=optimizer,
+                schedulers=[warmup_scheduler, cosine_scheduler],
+                milestones=[self.lr_warmup_steps],
+            )
+        elif self.lr_warmup_steps > 0:
+            scheduler = torch.optim.lr_scheduler.LinearLR(
+                optimizer=optimizer,
+                start_factor=1E-3,
+                total_iters=self.lr_warmup_steps,
+            )
+        else:
+            scheduler = torch.optim.lr_scheduler.CosineAnnealingLR(
+                optimizer=optimizer,
+                T_max=max(1, self.total_steps),
+                eta_min=1E-6,
+            )
         return {
             "optimizer": optimizer,
             "lr_scheduler": {

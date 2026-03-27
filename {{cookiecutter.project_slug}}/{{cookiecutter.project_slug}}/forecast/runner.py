@@ -5,11 +5,11 @@
 #
 #    Copyright (C) {{cookiecutter.project_year}}  {{cookiecutter.author_name}}
 
-r'''Forecast runner with futures-based orchestration.
+r'''Forecast runner with lazy xarray orchestration.
 
-Provides the main forecast loop with priority-based prefetching
-of states, auxiliary data, and forcings via a Dask distributed
-client.
+Provides the main forecast loop with persist-based
+prefetching of states, auxiliary data, and forcings via
+lazy xarray Datasets backed by Dask arrays.
 '''
 
 from __future__ import annotations
@@ -18,24 +18,28 @@ from __future__ import annotations
 import collections
 import logging
 import math
-import uuid
 from typing import (
-    Any,
+    Callable,
+    Generic,
+    Iterator,
     TYPE_CHECKING,
     List,
     Optional,
     Tuple,
+    TypeVar,
 )
 
 # External modules
+import dask
 import distributed
 import numpy as np
 import pandas as pd
+import xarray as xr
 from omegaconf import DictConfig
 
 # Internal modules
 from .config import _total_init_ens_pairs
-from .input import InputReader
+from .input import InputReader, dataset_to_numpy_dict
 from .output import OutputWriter
 
 if TYPE_CHECKING:
@@ -45,37 +49,94 @@ if TYPE_CHECKING:
 
 main_logger = logging.getLogger(__name__)
 
+T = TypeVar("T")
+
 
 __all__ = [
+    "PrefetchIterator",
     "run_forecast",
-    "run_forecast_batch",
+    "run_batch",
     "initialize_io",
 ]
 
 
-def _ensure_callable_name(
-        fn: Any,
-        name: str,
-) -> None:
+class PrefetchIterator(Generic[T]):
     r'''
-    Ensure a callable has ``__name__`` for Dask task naming.
+    Iterator that prefetches items via ``.persist()``.
 
-    Dask uses ``__name__`` to generate human-readable task keys.
-    Bound methods have ``__name__`` by default, but proxies or
-    wrappers may not. This helper sets the attribute when absent.
+    Wraps a list of zero-argument callables. Each callable
+    returns a lazy object supporting ``.persist()``. The
+    iterator eagerly fills a lookahead buffer of size
+    ``n_prefetch + 1`` and yields computed items while
+    scheduling the next loads.
 
     Parameters
     ----------
-    fn : Any
-        Callable to check.
-    name : str
-        Fallback name to assign if ``__name__`` is missing.
+    load_fns : list of callables
+        Each callable takes no arguments and returns an
+        object with a ``.persist()`` method (e.g. a lazy
+        ``xr.Dataset``).
+    n_prefetch : int, optional
+        Number of items to prefetch ahead of consumption.
+        The total buffer size is ``n_prefetch + 1``.
+        Default is 1.
     '''
-    if not hasattr(fn, '__name__'):
-        try:
-            fn.__name__ = name
-        except (AttributeError, TypeError):
-            pass
+
+    def __init__(
+            self,
+            load_fns: List[Callable[[], T]],
+            n_prefetch: int = 1,
+    ) -> None:
+        self._load_fns = list(load_fns)
+        self._n_prefetch = max(n_prefetch, 0)
+        self._buffer: collections.deque = (
+            collections.deque()
+        )
+        self._next_idx = 0
+        self._fill_buffer()
+
+    def _fill_buffer(self) -> None:
+        r'''Pre-fill the buffer up to capacity.'''
+        capacity = min(
+            self._n_prefetch + 1, len(self._load_fns),
+        )
+        while (
+            self._next_idx < len(self._load_fns)
+            and len(self._buffer) < capacity
+        ):
+            item = self._load_fns[self._next_idx]()
+            if hasattr(item, "persist"):
+                item = item.persist()
+            self._buffer.append(item)
+            self._next_idx += 1
+
+    def __len__(self) -> int:
+        r'''Return the total number of items.'''
+        return len(self._load_fns)
+
+    def __iter__(self) -> Iterator[T]:
+        r'''Return self as iterator.'''
+        return self
+
+    def __next__(self) -> T:
+        r'''
+        Return the next prefetched item.
+
+        Raises
+        ------
+        StopIteration
+            When all items have been consumed.
+        '''
+        if not self._buffer:
+            raise StopIteration
+        item = self._buffer.popleft()
+        if self._next_idx < len(self._load_fns):
+            next_item = self._load_fns[self._next_idx]()
+            if hasattr(next_item, "persist"):
+                next_item = next_item.persist()
+            self._buffer.append(next_item)
+            self._next_idx += 1
+        return item
 
 
 def initialize_io(
@@ -87,13 +148,14 @@ def initialize_io(
     Parameters
     ----------
     cfg : DictConfig
-        Configuration object containing io, init, lead time,
-        and ensemble settings.
+        Configuration object containing io, init, lead
+        time, and ensemble settings.
 
     Returns
     -------
     input_reader : InputReader
-        Reader for initial conditions, auxiliary, and forcings.
+        Reader for initial conditions, auxiliary, and
+        forcings.
     output_writer : OutputWriter
         Writer for forecast trajectories.
     '''
@@ -158,141 +220,17 @@ def _count_forecast_batches(
     return math.ceil(n_total / batch_size)
 
 
-def _submit_states_aux(
-        client: distributed.Client,
-        input_reader: InputReader,
-        config: ForecastConfig,
-        priority: int = 1,
-) -> Tuple[distributed.Future, Optional[distributed.Future]]:
-    r'''
-    Submit states and optional auxiliary loading as futures.
-
-    Parameters
-    ----------
-    client : distributed.Client
-        Dask distributed client.
-    input_reader : InputReader
-        Input reader instance.
-    config : ForecastConfig
-        Forecast configuration with init_times, ens_mems.
-    priority : int, optional
-        Dask submission priority. Default is 1.
-
-    Returns
-    -------
-    states_future : Future
-        Future for loading states.
-    aux_future : Future or None
-        Future for loading auxiliary, or None.
-    '''
-    _ensure_callable_name(
-        input_reader.load_states, "load_states",
-    )
-    states_future = client.submit(
-        input_reader.load_states,
-        config.init_times,
-        config.ens_mems,
-        priority=priority,
-    )
-    aux_future = None
-    if input_reader.use_auxiliary:
-        _ensure_callable_name(
-            input_reader.load_auxiliary,
-            "load_auxiliary",
-        )
-        aux_future = client.submit(
-            input_reader.load_auxiliary,
-            config.ens_mems,
-            priority=priority,
-        )
-    return states_future, aux_future
-
-
-def run_forecast(
-        client: distributed.Client,
-        model: ForecastModel,
-        input_reader: InputReader,
-        output_writer: OutputWriter,
-        forecast_configs: List[ForecastConfig],
-        n_prefetch_init: int = 1,
-        n_prefetch_forcing: int = 3,
-) -> None:
-    r'''
-    Run the forecast loop with prefetched states and auxiliary.
-
-    Parameters
-    ----------
-    client : distributed.Client
-        Dask distributed client.
-    model : ForecastModel
-        Forecast model for inference.
-    input_reader : InputReader
-        Input reader for states, auxiliary, forcings.
-    output_writer : OutputWriter
-        Output writer for trajectories.
-    forecast_configs : iterable
-        Iterable of forecast configurations.
-    n_prefetch_init : int, optional
-        Number of configs to prefetch ahead. Default is 1.
-    n_prefetch_forcing : int, optional
-        Number of forcing chunks to prefetch. Default is 3.
-    '''
-    configs = list(forecast_configs)
-    if not configs:
-        return
-
-    all_write_futures: List[distributed.Future] = []
-    pending: collections.deque = collections.deque()
-
-    # Pre-submit states+aux for first configs
-    n_pre = min(n_prefetch_init + 1, len(configs))
-    for i in range(n_pre):
-        pending.append(
-            _submit_states_aux(
-                client, input_reader, configs[i],
-                priority=1,
-            )
-        )
-
-    next_idx = n_pre
-    for i, config in enumerate(configs):
-        states_future, aux_future = pending.popleft()
-
-        # Pre-submit next config if within window
-        if next_idx < len(configs):
-            pending.append(
-                _submit_states_aux(
-                    client, input_reader,
-                    configs[next_idx],
-                    priority=1,
-                )
-            )
-            next_idx += 1
-
-        write_futures = run_forecast_batch(
-            client=client,
-            model=model,
-            input_reader=input_reader,
-            output_writer=output_writer,
-            config=config,
-            states_future=states_future,
-            aux_future=aux_future,
-            n_prefetch_forcing=n_prefetch_forcing,
-        )
-        all_write_futures.extend(write_futures)
-
-    if all_write_futures:
-        distributed.wait(all_write_futures)
-        client.gather(all_write_futures, errors="raise")
-
-
-def _compute_forcing_args(
+def _shift_forcing_times(
         config: ForecastConfig,
         chunk: pd.TimedeltaIndex,
         offset: pd.Timedelta,
 ) -> Tuple[pd.DatetimeIndex, pd.TimedeltaIndex]:
     r'''
-    Compute shifted init times and relative lead times.
+    Shift init times and lead times for forcing loading.
+
+    When processing chunks beyond the first, the init
+    times must be shifted forward by the cumulative offset
+    and the lead times adjusted relative to that offset.
 
     Parameters
     ----------
@@ -317,18 +255,22 @@ def _compute_forcing_args(
     return shifted, relative
 
 
-def run_forecast_batch(
+def run_forecast(
         client: distributed.Client,
         model: ForecastModel,
         input_reader: InputReader,
         output_writer: OutputWriter,
-        config: ForecastConfig,
-        states_future: distributed.Future,
-        aux_future: Optional[distributed.Future] = None,
+        forecast_configs: List[ForecastConfig],
+        n_prefetch_init: int = 1,
         n_prefetch_forcing: int = 3,
-) -> List[distributed.Future]:
+) -> None:
     r'''
-    Run a single forecast batch over lead-time chunks.
+    Run the forecast loop with persist-based prefetch.
+
+    Uses :class:`PrefetchIterator` to overlap IO with
+    inference. States and auxiliary data are prefetched
+    ahead of consumption. All Delayed write objects are
+    batch-computed at the end.
 
     Parameters
     ----------
@@ -337,133 +279,200 @@ def run_forecast_batch(
     model : ForecastModel
         Forecast model for inference.
     input_reader : InputReader
+        Input reader for states, auxiliary, forcings.
+    output_writer : OutputWriter
+        Output writer for trajectories.
+    forecast_configs : iterable
+        Iterable of forecast configurations.
+    n_prefetch_init : int, optional
+        Number of configs to prefetch ahead via
+        .persist(). Default is 1.
+    n_prefetch_forcing : int, optional
+        Number of forcing chunks to prefetch. Default
+        is 3.
+    '''
+    configs = list(forecast_configs)
+    if not configs:
+        return
+
+    def _load_init_data(cfg):
+        states = input_reader.load_states(
+            cfg.init_times, cfg.ens_mems,
+        )
+        aux = None
+        if input_reader.use_auxiliary:
+            aux = input_reader.load_auxiliary(
+                cfg.ens_mems,
+            )
+        return states, aux
+
+    load_fns = [
+        lambda c=c: _load_init_data(c) for c in configs
+    ]
+    prefetch = PrefetchIterator(
+        load_fns, n_prefetch=n_prefetch_init,
+    )
+
+    all_delayed: List = []
+    for config, (states_ds, aux_ds) in zip(
+        configs, prefetch,
+    ):
+        batch_delayed = run_batch(
+            model=model,
+            input_reader=input_reader,
+            output_writer=output_writer,
+            config=config,
+            states_ds=states_ds,
+            aux_ds=aux_ds,
+            n_prefetch_forcing=n_prefetch_forcing,
+        )
+        all_delayed.extend(batch_delayed)
+
+    if all_delayed:
+        dask.compute(*all_delayed)
+
+
+def run_batch(
+        model: ForecastModel,
+        input_reader: InputReader,
+        output_writer: OutputWriter,
+        config: ForecastConfig,
+        states_ds: xr.Dataset,
+        aux_ds: Optional[xr.Dataset] = None,
+        n_prefetch_forcing: int = 3,
+) -> List:
+    r'''
+    Run a single forecast batch over lead-time chunks.
+
+    Parameters
+    ----------
+    model : ForecastModel
+        Forecast model for inference.
+    input_reader : InputReader
         Input reader for forcings.
     output_writer : OutputWriter
         Output writer for trajectories.
     config : ForecastConfig
         Forecast configuration for this batch.
-    states_future : Future
-        Future for initial states.
-    aux_future : Future or None, optional
-        Future for auxiliary data. Default is None.
+    states_ds : xr.Dataset
+        Lazy or persisted states Dataset.
+    aux_ds : xr.Dataset or None, optional
+        Lazy or persisted auxiliary Dataset. Default is
+        None.
     n_prefetch_forcing : int, optional
-        Number of forcing chunks to prefetch. Default is 3.
+        Number of forcing chunks to prefetch. Default
+        is 3.
 
     Returns
     -------
-    list of Future
-        Write futures for all chunks in this batch.
+    list
+        Delayed write objects for all chunks.
     '''
     chunks = list(config.get_leadtime_iterator())
     if not chunks:
         return []
 
-    # Compute cumulative offsets for each chunk
-    # offset[i] is the cumulative offset BEFORE chunk i
     offsets: List[pd.Timedelta] = [pd.Timedelta(0)]
     for chunk in chunks[:-1]:
         offsets.append(chunk[-1])
 
-    # Pre-submit forcings for first chunks
-    forcing_deque: collections.deque = collections.deque()
-    if input_reader.use_forcings:
-        _ensure_callable_name(
-            input_reader.load_forcings,
-            "load_forcings",
+    states_dict = dataset_to_numpy_dict(
+        states_ds.compute(),
+    )
+    model.set_state(states_dict)
+
+    if aux_ds is not None:
+        aux_dict = dataset_to_numpy_dict(
+            aux_ds.compute(),
         )
-        n_pre_f = min(
-            max(n_prefetch_forcing, 1), len(chunks)
-        )
-        for j in range(n_pre_f):
-            shifted, relative = _compute_forcing_args(
-                config, chunks[j], offsets[j],
-            )
-            forcing_deque.append(
-                client.submit(
-                    input_reader.load_forcings,
-                    shifted,
-                    config.ens_mems,
-                    relative,
-                    priority=2,
-                )
-            )
+        model.set_auxiliary(aux_dict)
 
-    # Block on states
-    states_data = states_future.result()
-    model.set_state(states_data)
-
-    # Block on auxiliary
-    if aux_future is not None:
-        aux_data = aux_future.result()
-        model.set_auxiliary(aux_data)
-
-    next_forcing_idx = (
-        min(max(n_prefetch_forcing, 1), len(chunks))
-        if input_reader.use_forcings
-        else len(chunks)
+    forcing_iter = _build_forcing_prefetch(
+        input_reader, config, chunks, offsets,
+        n_prefetch_forcing,
     )
 
-    write_futures: List[distributed.Future] = []
-    for i, chunk in enumerate(chunks):
-        # Consume forcing
-        forcings = None
-        if input_reader.use_forcings and forcing_deque:
-            forcings = forcing_deque.popleft().result()
-
-        # Submit next forcing if available
-        if (
-            input_reader.use_forcings
-            and next_forcing_idx < len(chunks)
-        ):
-            shifted, relative = _compute_forcing_args(
-                config,
-                chunks[next_forcing_idx],
-                offsets[next_forcing_idx],
-            )
-            forcing_deque.append(
-                client.submit(
-                    input_reader.load_forcings,
-                    shifted,
-                    config.ens_mems,
-                    relative,
-                    priority=2,
-                )
-            )
-            next_forcing_idx += 1
-
-        # Validate model output step configuration.
+    write_delayed: List = []
+    for chunk, forcings in zip(chunks, forcing_iter):
         if model.n_out_steps <= 0:
             raise ValueError(
-                f"model.n_out_steps must be positive, got "
-                f"{model.n_out_steps}"
+                f"model.n_out_steps must be positive,"
+                f" got {model.n_out_steps}"
             )
 
-        # Use ceiling to cover partial final chunk and trim output
-        # to exactly the requested number of lead-time steps.
         n_requested = len(chunk)
-        n_calls = math.ceil(n_requested / model.n_out_steps)
+        n_calls = math.ceil(
+            n_requested / model.n_out_steps,
+        )
         trajectory = model.advance(
             n=n_calls, forcings=forcings,
         )
         if n_requested > 0:
             for var, array in trajectory.items():
                 if array.shape[1] > n_requested:
-                    trajectory[var] = array[:, :n_requested, ...]
+                    trajectory[var] = array[
+                        :, :n_requested, ...
+                    ]
 
-        # Fire-and-forget write
-        _ensure_callable_name(
-            output_writer.write, "write",
-        )
-        write_future = client.submit(
-            output_writer.write,
+        delayed = output_writer.write(
             trajectory,
             config.init_times,
             config.ens_mems,
             chunk,
-            key=f"forecast-write-{uuid.uuid4()}",
-            pure=False,
-            priority=-1,
         )
-        write_futures.append(write_future)
+        write_delayed.extend(delayed)
 
-    return write_futures
+    return write_delayed
+
+
+def _build_forcing_prefetch(
+        input_reader: InputReader,
+        config: ForecastConfig,
+        chunks: List[pd.TimedeltaIndex],
+        offsets: List[pd.Timedelta],
+        n_prefetch: int,
+) -> Iterator:
+    r'''
+    Build a forcing prefetch iterator or a no-op iterator.
+
+    Parameters
+    ----------
+    input_reader : InputReader
+        Input reader for forcings.
+    config : ForecastConfig
+        Forecast configuration.
+    chunks : list of pd.TimedeltaIndex
+        Lead-time chunks.
+    offsets : list of pd.Timedelta
+        Cumulative offsets per chunk.
+    n_prefetch : int
+        Number of forcing chunks to prefetch.
+
+    Returns
+    -------
+    iterator
+        Yields forcing numpy dicts (or None for each
+        chunk if forcings are disabled).
+    '''
+    if not input_reader.use_forcings:
+        return iter([None] * len(chunks))
+
+    def _load_forcing(j):
+        shifted, relative = _shift_forcing_times(
+            config, chunks[j], offsets[j],
+        )
+        return input_reader.load_forcings(
+            shifted, config.ens_mems, relative,
+        )
+
+    load_fns = [
+        lambda j=j: _load_forcing(j)
+        for j in range(len(chunks))
+    ]
+    prefetch = PrefetchIterator(
+        load_fns, n_prefetch=max(n_prefetch, 1) - 1,
+    )
+    return (
+        dataset_to_numpy_dict(ds.compute())
+        for ds in prefetch
+    )

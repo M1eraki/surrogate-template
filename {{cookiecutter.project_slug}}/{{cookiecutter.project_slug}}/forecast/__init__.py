@@ -13,9 +13,19 @@ from .checkpoint import load_forecast_model
 from .config import ForecastConfig, generate_forecast_configs
 from .environment import setup_environment, initialize_client
 from .forecast_model import ForecastModel
-from .input import InputReader
+from .input import InputReader, dataset_to_numpy_dict
 from .output import OutputWriter
-from .runner import run_forecast, run_forecast_batch, initialize_io
+from .restart import (
+    check_written_regions,
+    filter_forecast_configs,
+    validate_restart_config,
+)
+from .runner import (
+    PrefetchIterator,
+    run_forecast,
+    run_batch,
+    initialize_io,
+)
 
 
 main_logger = logging.getLogger(__name__)
@@ -26,11 +36,16 @@ __all__ = [
     "generate_forecast_configs",
     "ForecastModel",
     "InputReader",
+    "dataset_to_numpy_dict",
     "OutputWriter",
+    "check_written_regions",
+    "filter_forecast_configs",
     "run_forecast",
-    "run_forecast_batch",
+    "PrefetchIterator",
+    "run_batch",
     "initialize_io",
     "load_forecast_model",
     "setup_environment",
     "initialize_client",
+    "validate_restart_config",
 ]

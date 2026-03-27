@@ -6,6 +6,7 @@ import logging
 from pathlib import Path
 
 # External modules
+import dask
 import numpy as np
 import pandas as pd
 import pytest
@@ -131,9 +132,10 @@ class TestForecastOutputFunctional:
         init_times = _INIT_TIMES[:2]
         # Both batch elements use ens_mem=0
         ens_mems = np.array([0, 0])
-        writer.write(
+        delayed = writer.write(
             preds, init_times, ens_mems, _LEAD_TIMES
         )
+        dask.compute(*delayed)
 
         ds = xr.open_zarr(writer.store_path)
         region = ds["states_surface"].sel(
@@ -165,9 +167,10 @@ class TestForecastOutputFunctional:
         }
         init_times = _INIT_TIMES[:2]
         ens_mems = np.array([0, 1])
-        writer.write(
+        delayed = writer.write(
             preds, init_times, ens_mems, _LEAD_TIMES
         )
+        dask.compute(*delayed)
 
         ds = xr.open_zarr(writer.store_path)
         # Verify batch element 0 round-trips
@@ -403,3 +406,27 @@ class TestForecastOutputEdgeCases:
             "states_levels" in r.message
             for r in caplog.records
         )
+
+    def test_all_variables_missing_returns_empty(
+        self, tmp_path, caplog
+    ):
+        r'''All variables missing returns empty Delayed.'''
+        data_path = str(tmp_path / "ref.zarr")
+        _create_test_zarr(data_path)
+        writer = _make_writer(
+            tmp_path, data_path, ens_mems=2
+        )
+        preds = {
+            "nonexistent_var": np.zeros(
+                (2, 4, 2, 4, 8),
+                dtype=np.float32,
+            ),
+        }
+        with caplog.at_level(logging.WARNING):
+            result = writer.write(
+                preds,
+                _INIT_TIMES[:2],
+                np.array([0, 1]),
+                _LEAD_TIMES,
+            )
+        assert len(result) == 0

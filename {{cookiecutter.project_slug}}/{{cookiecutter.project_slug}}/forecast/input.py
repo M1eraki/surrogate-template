@@ -23,57 +23,91 @@ main_logger = logging.getLogger(__name__)
 
 __all__ = [
     "InputReader",
+    "dataset_to_numpy_dict",
 ]
+
+
+def dataset_to_numpy_dict(
+        ds: xr.Dataset,
+) -> Dict[str, np.ndarray]:
+    r'''
+    Convert an in-memory xr.Dataset to a dict of arrays.
+
+    Parameters
+    ----------
+    ds : xr.Dataset
+        In-memory Dataset (already computed).
+
+    Returns
+    -------
+    Dict[str, np.ndarray]
+        Dictionary mapping variable names to numpy arrays.
+    '''
+    return {
+        var: ds[var].values for var in ds.data_vars
+    }
 
 
 class InputReader(object):
     r'''
-    Read initial conditions, forcings, and auxiliary data for forecasting.
+    Read initial conditions, forcings, and auxiliary data.
 
-    Opens the state dataset (and optionally separate forcing/auxiliary
-    datasets) at construction time and provides methods for loading batches
-    of data indexed by initialization time and ensemble member.
+    Opens the state dataset (and optionally separate
+    forcing/auxiliary datasets) at construction time and
+    provides methods for loading batches of data indexed by
+    initialization time and ensemble member.
 
     Parameters
     ----------
     data_path : str
-        Path to the primary zarr store containing the state variables.
+        Path to the primary zarr store containing state
+        variables.
     state_variables : Iterable[str]
-        Names of the state variables to load from the primary store.
+        Names of the state variables to load.
     forcing_path : str or None, optional
-        Path to a separate zarr store for forcings. If ``None``, forcings
-        are loaded from the primary store. Default is ``None``.
+        Path to a separate zarr store for forcings. If
+        ``None``, forcings are loaded from the primary
+        store. Default is ``None``.
     forcing_variables : Iterable[str] or None, optional
-        Names of the forcing variables. Set to ``None`` to disable forcing
-        loading. Default is ``None``.
+        Names of the forcing variables. Set to ``None`` to
+        disable forcing loading. Default is ``None``.
     auxiliary_path : str or None, optional
-        Path to a netCDF file for auxiliary (time-independent) data.
-        Auxiliary loading is disabled when this path is ``None``.
+        Path to a netCDF file for auxiliary data. Auxiliary
+        loading is disabled when ``None``.
         Default is ``None``.
     auxiliary_variables : Iterable[str] or None, optional
-        Names of the auxiliary variables. Set to ``None`` to disable
-        auxiliary loading. Default is ``None``.
+        Names of the auxiliary variables. Set to ``None``
+        to disable auxiliary loading. Default is ``None``.
     n_in_steps : int, optional
-        Number of input time steps to load for initial conditions and
-        forcing history. Default is ``1``.
+        Number of input time steps to load for initial
+        conditions and forcing history. Default is ``1``.
     step_freq : str or None, optional
-        Frequency string (e.g. ``"6h"``) for spacing between input steps.
-        Required when ``n_in_steps > 1``. Default is ``None``.
+        Frequency string (e.g. ``"6h"``) for spacing
+        between input steps. Required when
+        ``n_in_steps > 1``. Default is ``None``.
     '''
     def __init__(
             self,
             data_path: str,
             state_variables: Iterable[str],
             forcing_path: Optional[str] = None,
-            forcing_variables: Optional[Iterable[str]] = None,
+            forcing_variables: Optional[
+                Iterable[str]
+            ] = None,
             auxiliary_path: Optional[str] = None,
-            auxiliary_variables: Optional[Iterable[str]] = None,
+            auxiliary_variables: Optional[
+                Iterable[str]
+            ] = None,
             n_in_steps: int = 1,
             step_freq: Optional[str] = None,
     ) -> None:
         self._state_dataset: xr.Dataset
-        self._forcing_dataset: Optional[xr.Dataset] = None
-        self._auxiliary_dataset: Optional[xr.Dataset] = None
+        self._forcing_dataset: Optional[
+            xr.Dataset
+        ] = None
+        self._auxiliary_dataset: Optional[
+            xr.Dataset
+        ] = None
         self.data_path = data_path
         self.state_variables = state_variables
         self.forcing_path = forcing_path
@@ -86,10 +120,12 @@ class InputReader(object):
 
     @property
     def use_auxiliary(self) -> bool:
+        r'''Return True if auxiliary data is configured.'''
         return self._auxiliary_dataset is not None
 
     @property
     def use_forcings(self) -> bool:
+        r'''Return True if forcing data is configured.'''
         return self._forcing_dataset is not None
 
     def _open_optional_dataset(
@@ -99,28 +135,29 @@ class InputReader(object):
             default_dataset: Optional[xr.Dataset]
     ) -> Optional[xr.Dataset]:
         r'''
-        Open a dataset for optional variables, or return ``None``.
+        Open a dataset for optional variables.
 
         Parameters
         ----------
         variables : list of str or None
-            Variable names to select. Returns ``None`` when empty or
-            ``None``.
+            Variable names to select. Returns ``None``
+            when empty or ``None``.
         path : str or None
-            Path to a zarr store to open. When ``None``, uses
-            *default_dataset* instead.
+            Path to a zarr store to open. When ``None``,
+            uses *default_dataset* instead.
         default_dataset : xr.Dataset or None
             Fallback dataset used when *path* is ``None``.
 
         Returns
         -------
         xr.Dataset or None
-            Resulting dataset, or ``None`` if *variables* is empty.
+            Resulting dataset, or ``None`` if *variables*
+            is empty.
         '''
         if not variables:
             return None
         if path is not None:
-            ds = xr.open_zarr(path)
+            ds = xr.open_zarr(path, chunks="auto")
         else:
             ds = default_dataset
         ds = ds[list(variables)]
@@ -128,77 +165,93 @@ class InputReader(object):
             ds = ds.expand_dims(ensemble=[0])
         return ds
 
-    def _open_auxiliary_dataset(self) -> Optional[xr.Dataset]:
+    def _open_auxiliary_dataset(
+            self,
+    ) -> Optional[xr.Dataset]:
         r'''
         Open the auxiliary dataset when fully configured.
 
         Auxiliary loading is enabled only when both
-        ``self.auxiliary_variables`` and ``self.auxiliary_path`` are set.
-        The auxiliary source is expected to be a netCDF file.
+        ``self.auxiliary_variables`` and
+        ``self.auxiliary_path`` are set. The auxiliary
+        source is expected to be a netCDF file.
 
         Returns
         -------
         xr.Dataset or None
-            Loaded auxiliary dataset, or ``None`` when auxiliary loading
-            is disabled.
+            Loaded auxiliary dataset, or ``None`` when
+            auxiliary loading is disabled.
 
         Raises
         ------
         ValueError
-            If one of the requested auxiliary variables is missing.
+            If one of the requested auxiliary variables
+            is missing.
         '''
         if not self.auxiliary_variables:
             return None
         if self.auxiliary_path is None:
             main_logger.warning(
-                "Auxiliary variables specified but no auxiliary path "
-                "provided. Auxiliary loading is disabled."
+                "Auxiliary variables specified but no "
+                "auxiliary path provided. Auxiliary "
+                "loading is disabled."
             )
             return None
 
-        with xr.open_dataset(self.auxiliary_path) as auxiliary_dataset:
-            dataset = auxiliary_dataset[list(self.auxiliary_variables)].load()
+        dataset = xr.open_dataset(
+            self.auxiliary_path, chunks="auto",
+        )
+        dataset = dataset[list(self.auxiliary_variables)]
         if "ensemble" not in dataset.dims:
             dataset = dataset.expand_dims(ensemble=[0])
         return dataset
 
     def _open_datasets(self) -> None:
-        # Load default dataset
-        dataset = forcing_dataset = xr.open_zarr(self.data_path)
-
-        # Load state dataset
-        self._state_dataset = dataset[list(self.state_variables)]
-        # Ensure that there is an ensemble dimension for states
-        if "ensemble" not in self._state_dataset.dims:
-            self._state_dataset = self._state_dataset.expand_dims(
-                ensemble=[0]
-            )
-
-        # Load forcing dataset
-        self._forcing_dataset = self._open_optional_dataset(
-            variables=self.forcing_variables,
-            path=self.forcing_path,
-            default_dataset=forcing_dataset
+        r'''Open all configured datasets with chunking.'''
+        dataset = forcing_dataset = xr.open_zarr(
+            self.data_path, chunks="auto",
         )
 
-        # Load auxiliary dataset
-        self._auxiliary_dataset = self._open_auxiliary_dataset()
+        self._state_dataset = dataset[
+            list(self.state_variables)
+        ]
+        if "ensemble" not in self._state_dataset.dims:
+            self._state_dataset = (
+                self._state_dataset.expand_dims(
+                    ensemble=[0]
+                )
+            )
+
+        self._forcing_dataset = (
+            self._open_optional_dataset(
+                variables=self.forcing_variables,
+                path=self.forcing_path,
+                default_dataset=forcing_dataset,
+            )
+        )
+
+        self._auxiliary_dataset = (
+            self._open_auxiliary_dataset()
+        )
 
     def _build_time_indexer(
             self,
             init_times: pd.DatetimeIndex,
-            lead_times: Optional[pd.TimedeltaIndex] = None,
+            lead_times: Optional[
+                pd.TimedeltaIndex
+            ] = None,
     ) -> xr.DataArray:
         r'''
-        Build a batch-first time indexer for data selection.
+        Build a batch-first time indexer for selection.
 
         Parameters
         ----------
         init_times : pd.DatetimeIndex
-            Initial times defining the end of each input window.
+            Initial times defining the end of each input
+            window.
         lead_times : pd.TimedeltaIndex or None, optional
-            Lead times to append after the historical input window.
-            Default is ``None``.
+            Lead times to append after the historical
+            input window. Default is ``None``.
 
         Returns
         -------
@@ -209,9 +262,12 @@ class InputReader(object):
         Raises
         ------
         ValueError
-            If ``n_in_steps > 1`` and ``step_freq`` is not configured.
+            If ``n_in_steps > 1`` and ``step_freq`` is
+            not configured.
         '''
-        n_lead_times = 0 if lead_times is None else len(lead_times)
+        n_lead_times = (
+            0 if lead_times is None else len(lead_times)
+        )
         total_steps = self.n_in_steps + n_lead_times
         time_array = np.empty(
             (len(init_times), total_steps),
@@ -222,137 +278,200 @@ class InputReader(object):
         if self.n_in_steps > 1:
             if self.step_freq is None:
                 raise ValueError(
-                    "step_freq must be set when n_in_steps > 1"
+                    "step_freq must be set when "
+                    "n_in_steps > 1"
                 )
             step_delta = pd.Timedelta(self.step_freq)
 
         for step_index in range(self.n_in_steps):
-            offset = (self.n_in_steps - 1 - step_index) * step_delta
-            time_array[:, step_index] = (init_times - offset).values
+            offset = (
+                (self.n_in_steps - 1 - step_index)
+                * step_delta
+            )
+            time_array[:, step_index] = (
+                init_times - offset
+            ).values
 
         if lead_times is not None:
-            for lead_index, lead_time in enumerate(lead_times):
-                time_array[:, self.n_in_steps + lead_index] = (
-                    init_times + lead_time
-                ).values
+            for lead_index, lead_time in enumerate(
+                lead_times
+            ):
+                time_array[
+                    :, self.n_in_steps + lead_index
+                ] = (init_times + lead_time).values
 
         return xr.DataArray(
             time_array,
             dims=["batch", "time_step"],
         )
 
+    def _build_ensemble_indexer(
+            self,
+            dataset: xr.Dataset,
+            ens_mems: ArrayLike,
+    ) -> xr.DataArray:
+        r'''
+        Build an ensemble indexer for vectorised selection.
+
+        Parameters
+        ----------
+        dataset : xr.Dataset
+            Dataset with an ``ensemble`` dimension.
+        ens_mems : ArrayLike
+            Ensemble member indices to select.
+
+        Returns
+        -------
+        xr.DataArray
+            One-dimensional indexer with dim ``"batch"``.
+        '''
+        n_ens = len(dataset["ensemble"])
+        ens_mems = np.asarray(ens_mems) % n_ens
+        return xr.DataArray(ens_mems, dims="batch")
+
+    @staticmethod
+    def _drop_time_coord(
+            ds: xr.Dataset,
+    ) -> xr.Dataset:
+        r'''
+        Drop the ``time`` coordinate if present.
+
+        Parameters
+        ----------
+        ds : xr.Dataset
+            Dataset potentially containing a ``time``
+            coordinate.
+
+        Returns
+        -------
+        xr.Dataset
+            Dataset without a ``time`` coordinate.
+        '''
+        if "time" in ds.coords:  # pragma: no branch
+            ds = ds.drop_vars("time")
+        return ds
+
     def load_states(
             self,
             init_times: pd.DatetimeIndex,
-            ens_mems: ArrayLike
-    ) -> Dict[str, np.ndarray]:
+            ens_mems: ArrayLike,
+    ) -> xr.Dataset:
         r'''
-        Load the initial conditions for the given init_times and
-        ensemble members.
+        Load lazy initial conditions as xr.Dataset.
 
         Parameters
         ----------
         init_times : pd.DatetimeIndex
-            The initial times for which to load the data.
+            The initial times for which to load data.
         ens_mems : ArrayLike
-            The ensemble member indices for which to load the data.
+            The ensemble member indices to load.
 
         Returns
         -------
-        states: Dict[str, np.ndarray]
-            A dictionary containing the loaded state variables with shape
-            ``(batch, n_in_steps, ...)``.
+        xr.Dataset
+            Lazy dask-backed Dataset with dims
+            ``(batch, time_step, ...)``.
         '''
-        time_indexer = self._build_time_indexer(init_times)
-
-        n_ens = len(self._state_dataset["ensemble"])
-        ens_mems = np.asarray(ens_mems) % n_ens
-        ens_indexer = xr.DataArray(
-            ens_mems, dims="batch"
+        time_indexer = self._build_time_indexer(
+            init_times,
+        )
+        ens_indexer = self._build_ensemble_indexer(
+            self._state_dataset, ens_mems,
         )
 
-        states = {}
-        for var in self.state_variables:
-            var_data = self._state_dataset[var]
-            var_data = var_data.sel(time=time_indexer, method="nearest")
-            var_data = var_data.isel(ensemble=ens_indexer)
-            var_data = var_data.transpose("batch", "time_step", ...)
-            states[var] = var_data.values
-        return states
+        ds = self._state_dataset.sel(
+            time=time_indexer, method="nearest",
+        ).isel(
+            ensemble=ens_indexer,
+        ).transpose(
+            "batch", "time_step", ...,
+        )
+        return self._drop_time_coord(ds)
 
-    def load_auxiliary(self, ens_mems: ArrayLike) -> Dict[str, np.ndarray]:
+    def load_auxiliary(
+            self,
+            ens_mems: ArrayLike,
+    ) -> xr.Dataset:
         r'''
-        Load any auxiliary data needed for forecasting (e.g., land-sea mask).
+        Load lazy auxiliary data as xr.Dataset.
 
         Parameters
         ----------
         ens_mems : ArrayLike
-            The ensemble member indices for which to load the data.
+            The ensemble member indices to load.
 
         Returns
         -------
-        auxiliary: Dict[str, np.ndarray]
-            A dictionary containing the loaded auxiliary variables.
+        xr.Dataset
+            Lazy dask-backed Dataset with dims
+            ``(batch, ...)``.
         '''
-        if self._auxiliary_dataset is None or self.auxiliary_variables is None:
-            raise ValueError("No auxiliary dataset configured for loading")
+        if (
+            self._auxiliary_dataset is None
+            or self.auxiliary_variables is None
+        ):
+            raise ValueError(
+                "No auxiliary dataset configured "
+                "for loading"
+            )
 
-        n_ens = len(self._auxiliary_dataset["ensemble"])
-        ens_mems = np.asarray(ens_mems) % n_ens
-        ens_indexer = xr.DataArray(
-            ens_mems, dims="batch"
+        ens_indexer = self._build_ensemble_indexer(
+            self._auxiliary_dataset, ens_mems,
         )
 
-        auxiliary = {}
-        for var in self.auxiliary_variables:
-            var_data = self._auxiliary_dataset[var]
-            var_data = var_data.isel(ensemble=ens_indexer)
-            var_data = var_data.transpose("batch", ...)
-            auxiliary[var] = var_data.values
-        return auxiliary
+        ds = self._auxiliary_dataset.isel(
+            ensemble=ens_indexer,
+        ).transpose(
+            "batch", ...,
+        )
+        return ds
 
     def load_forcings(
             self,
             init_times: pd.DatetimeIndex,
             ens_mems: ArrayLike,
-            lead_times: pd.TimedeltaIndex
-    ) -> Dict[str, np.ndarray]:
+            lead_times: pd.TimedeltaIndex,
+    ) -> xr.Dataset:
         r'''
-        Load the forcings for the given `init_times`, `ensemble members`, and
-        `lead times`.
+        Load lazy forcings as xr.Dataset.
 
         Parameters
         ----------
         init_times : pd.DatetimeIndex
-            The initial times for which to load the data.
+            The initial times for which to load data.
         ens_mems : ArrayLike
-            The ensemble member indices for which to load the data.
+            The ensemble member indices to load.
         lead_times : pd.TimedeltaIndex
-            The lead times for which to load the data.
+            The lead times for which to load data.
 
         Returns
         -------
-        forcings: Dict[str, np.ndarray]
-            A dictionary containing the loaded forcing variables with shape
-            ``(batch, n_in_steps + len(lead_times), ...)``.
+        xr.Dataset
+            Lazy dask-backed Dataset with dims
+            ``(batch, time_step, ...)``.
         '''
-        if self._forcing_dataset is None or self.forcing_variables is None:
-            raise ValueError("No forcing dataset configured for loading")
+        if (
+            self._forcing_dataset is None
+            or self.forcing_variables is None
+        ):
+            raise ValueError(
+                "No forcing dataset configured "
+                "for loading"
+            )
 
         time_indexer = self._build_time_indexer(
             init_times=init_times,
             lead_times=lead_times,
         )
+        ens_indexer = self._build_ensemble_indexer(
+            self._forcing_dataset, ens_mems,
+        )
 
-        n_ens = len(self._forcing_dataset["ensemble"])
-        ens_mems = np.asarray(ens_mems) % n_ens
-        ens_indexer = xr.DataArray(ens_mems, dims="batch")
-
-        forcings = {}
-        for var in self.forcing_variables:
-            var_data = self._forcing_dataset[var]
-            var_data = var_data.sel(time=time_indexer, method="nearest")
-            var_data = var_data.isel(ensemble=ens_indexer)
-            var_data = var_data.transpose("batch", "time_step", ...)
-            forcings[var] = var_data.values
-        return forcings
+        ds = self._forcing_dataset.sel(
+            time=time_indexer, method="nearest",
+        ).isel(
+            ensemble=ens_indexer,
+        ).transpose(
+            "batch", "time_step", ...,
+        )
+        return self._drop_time_coord(ds)

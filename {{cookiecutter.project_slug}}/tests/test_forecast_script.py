@@ -25,6 +25,11 @@ from tests.conftest import make_fabric
 # Import functions under test
 from forecast import run_forecast_pipeline
 
+try:
+    from forecast import _launch_forecast  # TDD: implementation pending
+except ImportError:
+    _launch_forecast = None
+
 
 _make_test_fabric = make_fabric
 
@@ -71,9 +76,8 @@ class TestForecastScriptFunctional:
 
         call_order: list[str] = []
 
-        def _setup(c: Any) -> Any:
+        def _setup(c: Any) -> None:
             call_order.append("setup_environment")
-            return fabric
 
         def _load(c: Any, f: Any) -> Any:
             call_order.append(
@@ -132,7 +136,7 @@ class TestForecastScriptFunctional:
                                 ),
                             ) as p_run:
                                 run_forecast_pipeline(
-                                    cfg,
+                                    fabric, cfg,
                                 )
 
         # Assert -- each function called once
@@ -179,6 +183,179 @@ class TestForecastScriptFunctional:
             "generate_forecast_configs",
             "run_forecast",
         ]
+
+
+# -----------------------------------------------------------
+# Multi-device + Dask integration tests
+# -----------------------------------------------------------
+
+class TestForecastMultiDeviceDask:
+    r'''Tests for multi-device Fabric + Dask coexistence.'''
+
+    def test_pipeline_with_multi_device_and_dask_processes(
+            self,
+    ) -> None:
+        r'''Multi-device Fabric and Dask processes coexist.'''
+        # Arrange
+        cfg = OmegaConf.create({
+            "logging_level": "WARNING",
+            "trainer": {
+                "accelerator": "gpu",
+                "devices": 2,
+                "precision": "bf16-mixed",
+            },
+            "dask": {
+                "scheduler": None,
+                "n_workers": 2,
+                "dashboard_address": None,
+                "processes": True,
+                "n_prefetch_init": 1,
+                "n_prefetch_forcing": 3,
+            },
+            "io": {
+                "restart": False,
+            },
+        })
+
+        fabric = _make_test_fabric()
+        mock_model = MagicMock()
+        mock_reader = MagicMock()
+        mock_writer = MagicMock()
+        mock_configs = [MagicMock()]
+        mock_client = MagicMock()
+
+        call_order: list[str] = []
+
+        def _setup(c: Any) -> None:
+            call_order.append(
+                "setup_environment"
+            )
+
+        def _load(c: Any, f: Any) -> Any:
+            call_order.append(
+                "load_forecast_model"
+            )
+            return mock_model
+
+        def _init_io(c: Any) -> tuple:
+            call_order.append("initialize_io")
+            return mock_reader, mock_writer
+
+        def _gen_configs(c: Any) -> list:
+            call_order.append(
+                "generate_forecast_configs"
+            )
+            return mock_configs
+
+        def _run(**kwargs: Any) -> None:
+            call_order.append("run_forecast")
+
+        # Act
+        with patch(
+            "forecast.setup_environment",
+            side_effect=_setup,
+        ) as p_setup:
+            with patch(
+                "forecast.load_forecast_model",
+                side_effect=_load,
+            ):
+                with patch(
+                    "forecast.initialize_io",
+                    side_effect=_init_io,
+                ):
+                    with patch(
+                        "forecast"
+                        ".generate_forecast_configs",
+                        side_effect=_gen_configs,
+                    ):
+                        with patch(
+                            "forecast"
+                            ".initialize_client",
+                            return_value=(
+                                contextlib
+                                .nullcontext(
+                                    mock_client,
+                                )
+                            ),
+                        ) as p_client:
+                            with patch(
+                                "forecast"
+                                ".run_forecast",
+                                side_effect=(
+                                    _run
+                                ),
+                            ):
+                                with patch(
+                                    "forecast"
+                                    ".validate"
+                                    "_restart"
+                                    "_config",
+                                ):
+                                    run_forecast_pipeline(
+                                        fabric, cfg,
+                                    )
+
+        # Assert -- setup_environment called
+        p_setup.assert_called_once_with(cfg)
+
+        # Assert -- Dask client initialised
+        p_client.assert_called_once_with(cfg)
+
+        # Assert -- correct call order:
+        # Fabric before Dask/run
+        assert call_order == [
+            "setup_environment",
+            "load_forecast_model",
+            "initialize_io",
+            "generate_forecast_configs",
+            "run_forecast",
+        ]
+
+
+# -----------------------------------------------------------
+# _launch_forecast tests
+# -----------------------------------------------------------
+
+class TestMainForecastLaunch:
+    r'''Tests for _launch_forecast Fabric setup.'''
+
+    def test_launch_creates_fabric(
+            self,
+    ) -> None:
+        r'''_launch_forecast creates Fabric and
+        calls launch with run_forecast_pipeline.'''
+        # Guard: fail if _launch_forecast not yet defined
+        assert _launch_forecast is not None, (
+            "_launch_forecast not importable; "
+            "TDD: implementation pending"
+        )
+
+        # Arrange
+        cfg = OmegaConf.create({
+            "trainer": {
+                "accelerator": "cpu",
+                "devices": 1,
+                "precision": "32-true",
+            },
+        })
+        mock_fabric = MagicMock()
+
+        # Act
+        with patch(
+            "lightning.fabric.Fabric",
+            return_value=mock_fabric,
+        ) as mock_cls:
+            _launch_forecast(cfg)
+
+        # Assert
+        mock_cls.assert_called_once_with(
+            accelerator="cpu",
+            devices=1,
+            precision="32-true",
+        )
+        mock_fabric.launch.assert_called_once_with(
+            run_forecast_pipeline, cfg,
+        )
 
 
 # -----------------------------------------------------------

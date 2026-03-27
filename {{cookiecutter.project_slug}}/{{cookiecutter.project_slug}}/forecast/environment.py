@@ -12,7 +12,6 @@ import logging
 
 # External modules
 import distributed
-import lightning.fabric
 import numpy as np
 import torch
 from omegaconf import DictConfig
@@ -26,13 +25,12 @@ __all__ = ["setup_environment", "initialize_client"]
 
 def setup_environment(
         cfg: DictConfig,
-) -> lightning.fabric.Fabric:
+) -> None:
     r'''
     Set up the runtime environment for forecasting.
 
-    Configures logging, random seeds, and constructs a
-    ``lightning.fabric.Fabric`` instance for device placement and
-    mixed-precision inference.
+    Configures logging, random seeds, and torch settings
+    for inference.
 
     Parameters
     ----------
@@ -40,22 +38,9 @@ def setup_environment(
         Configuration object containing:
 
         - logging_level : str
-            Logging level (e.g. ``"INFO"``, ``"WARNING"``).
+            Logging level (e.g. ``"INFO"``).
         - seed : int, optional
             Random seed for reproducibility.
-        - trainer.accelerator : str
-            Fabric accelerator, e.g. ``"cpu"``, ``"gpu"``.
-        - trainer.devices : int or list of int
-            Number of devices or list of device indices.
-        - trainer.precision : str
-            Precision mode, e.g. ``"32-true"``,
-            ``"bf16-mixed"``.
-
-    Returns
-    -------
-    lightning.fabric.Fabric
-        Configured Fabric instance for device placement and
-        mixed-precision autocast during inference.
     '''
     # Configure logging
     logging.basicConfig(
@@ -75,16 +60,9 @@ def setup_environment(
     torch.set_float32_matmul_precision("medium")
     torch.use_deterministic_algorithms(False)
     torch.backends.cudnn.benchmark = True
-
-    fabric = lightning.fabric.Fabric(
-        accelerator=cfg.trainer.accelerator,
-        devices=cfg.trainer.devices,
-        precision=cfg.trainer.precision,
-    )
     main_logger.info(
         "Environment configured for forecasting"
     )
-    return fabric
 
 
 def initialize_client(

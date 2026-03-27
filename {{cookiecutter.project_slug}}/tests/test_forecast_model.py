@@ -395,7 +395,7 @@ class TestForecastModelFunctional:
         pred_advance = model.advance(n=1)
 
         model.set_state(state)
-        model._step()
+        model._autoregressive_step()
         pred_manual = model.get_state()
 
         np.testing.assert_allclose(
@@ -555,7 +555,7 @@ class TestForecastModelFunctional:
         model.set_state(_ones_state(batch=1))
 
         # Act
-        model._step()
+        model._autoregressive_step()
 
         # Assert
         for key, tensor in model.state.items():
@@ -643,7 +643,7 @@ class TestForecastModelUnittest:
             k: v.copy()
             for k, v in model.get_state().items()
         }
-        model._step()
+        model._autoregressive_step()
         after = model.get_state()
         assert not np.allclose(
             before["states_surface"],
@@ -681,7 +681,7 @@ class TestForecastModelUnittest:
         m.set_auxiliary(aux)
 
         # Act
-        m._step()
+        m._autoregressive_step()
 
         # Assert
         call_kwargs = mock_module.call_args[1]
@@ -717,7 +717,7 @@ class TestForecastModelUnittest:
         }
 
         # Act
-        m._step(forcings=forcings)
+        m._autoregressive_step(forcings=forcings)
 
         # Assert
         call_kwargs = mock_module.call_args[1]
@@ -730,7 +730,7 @@ class TestForecastModelUnittest:
         state = _surface_state()
         model.set_state(state)
         keys_before = set(model.get_state().keys())
-        model._step()
+        model._autoregressive_step()
         keys_after = set(model.get_state().keys())
         assert keys_before == keys_after
 
@@ -756,7 +756,7 @@ class TestForecastModelUnittest:
         forcings = {"fv": forcing_arr}
 
         captured = []
-        original_step = ForecastModel._step
+        original_step = ForecastModel._autoregressive_step
 
         def recording_step(
                 self_m: ForecastModel,
@@ -774,7 +774,7 @@ class TestForecastModelUnittest:
             )
 
         with patch.object(
-            ForecastModel, "_step", recording_step,
+            ForecastModel, "_autoregressive_step", recording_step,
         ):
             m.advance(n=n_steps, forcings=forcings)
 
@@ -950,7 +950,7 @@ class TestForecastModelErrors:
         with pytest.raises(
             ValueError, match="n_out_steps=1",
         ):
-            m._step()
+            m._autoregressive_step()
 
     def test_wrong_n_out_steps_message_contains_actual_size(
             self, simple_module: SimpleModule,
@@ -975,7 +975,7 @@ class TestForecastModelErrors:
         m.set_state(_ones_state_n(n_time=1))
 
         with pytest.raises(ValueError, match="2"):
-            m._step()
+            m._autoregressive_step()
 
     def test_output_tuple_too_short_raises_value_error(
             self, simple_module: SimpleModule,
@@ -998,7 +998,7 @@ class TestForecastModelErrors:
         m.set_state(_ones_state_n(n_time=1))
 
         with pytest.raises(ValueError, match="2"):
-            m._step()
+            m._autoregressive_step()
             
     def test_output_non_tuple_raises_value_error(
             self, simple_module: SimpleModule,
@@ -1016,7 +1016,7 @@ class TestForecastModelErrors:
         m.set_state(_ones_state_n(n_time=1))
 
         with pytest.raises(ValueError, match="2"):
-            m._step()
+            m._autoregressive_step()
 
     def test_output_tuple_too_long_raises_value_error(
             self, simple_module: SimpleModule,
@@ -1041,7 +1041,7 @@ class TestForecastModelErrors:
         m.set_state(_ones_state_n(n_time=1))
 
         with pytest.raises(ValueError, match="2"):
-            m._step()
+            m._autoregressive_step()
 
     @pytest.mark.parametrize(
             (
@@ -1153,7 +1153,7 @@ class TestForecastModelCompileAndFabric:
         model.set_state(_surface_state())
 
         # Act
-        model._step()
+        model._autoregressive_step()
 
         # Assert — context manager body is entered
         ctx = mock_fabric.autocast.return_value
@@ -1318,7 +1318,7 @@ class TestForecastModelRollingWindow:
         )
         m.set_state(init_state)
 
-        m._step()
+        m._autoregressive_step()
 
         new_state = m.get_state()
         np.testing.assert_allclose(
@@ -1345,7 +1345,7 @@ class TestForecastModelRollingWindow:
         m = _build_model_nsteps(n_in=1, n_out=1)
         m.set_state(_ones_state_n(n_time=1))
 
-        result = m._step()
+        result = m._autoregressive_step()
 
         assert isinstance(result, tuple)
         assert result[0].shape[1] == 1

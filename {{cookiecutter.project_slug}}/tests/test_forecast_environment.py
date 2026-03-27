@@ -7,12 +7,11 @@ from typing import Any, Optional
 from unittest.mock import patch
 
 # External modules
-import lightning.fabric
 import pytest
 from omegaconf import OmegaConf
 
 # Internal modules
-from {{cookiecutter.project_slug}}.forecast.environment import (  # TDD: implementation pending
+from {{cookiecutter.project_slug}}.forecast.environment import (
     setup_environment,
     initialize_client,
 )
@@ -23,22 +22,12 @@ from {{cookiecutter.project_slug}}.forecast.environment import (  # TDD: impleme
 # -----------------------------------------------------------
 
 def _env_cfg(
-        accelerator: str = "cpu",
-        devices: int = 1,
-        precision: str = "32-true",
         seed: Optional[int] = None,
 ) -> OmegaConf:
     r'''Build a minimal setup_environment config.
 
     Parameters
     ----------
-    accelerator : str, optional
-        Fabric accelerator, e.g. "cpu" or "gpu".
-        Default is "cpu".
-    devices : int, optional
-        Number of devices. Default is 1.
-    precision : str, optional
-        Precision mode. Default is "32-true".
     seed : int or None, optional
         Random seed. If None, seed is omitted.
         Default is None.
@@ -50,11 +39,6 @@ def _env_cfg(
     '''
     d: dict[str, Any] = {
         "logging_level": "WARNING",
-        "trainer": {
-            "accelerator": accelerator,
-            "devices": devices,
-            "precision": precision,
-        },
     }
     if seed is not None:
         d["seed"] = seed
@@ -93,22 +77,34 @@ def _make_client_cfg(
 class TestEnvironmentFunctional:
     r'''End-to-end tests for environment setup functions.'''
 
-    def test_setup_environment_returns_fabric(
+    def test_setup_environment_returns_none(
             self,
     ) -> None:
-        r'''setup_environment returns a Fabric instance.'''
+        r'''setup_environment returns None.'''
         # Arrange
-        cfg = _env_cfg(
-            accelerator="cpu",
-            devices=1,
-            precision="32-true",
-        )
+        cfg = _env_cfg()
 
         # Act
         result = setup_environment(cfg)
 
         # Assert
-        assert isinstance(result, lightning.fabric.Fabric)
+        assert result is None
+
+    def test_setup_environment_does_not_create_fabric(
+            self,
+    ) -> None:
+        r'''setup_environment does not instantiate Fabric.'''
+        # Arrange
+        cfg = _env_cfg()
+
+        # Act
+        with patch(
+            "lightning.fabric.Fabric.__init__",
+        ) as mock_init:
+            setup_environment(cfg)
+
+        # Assert
+        mock_init.assert_not_called()
 
     def test_seed_sets(self) -> None:
         r'''seed=42 calls torch.manual_seed with 42.'''
@@ -137,51 +133,6 @@ class TestEnvironmentFunctional:
 
 class TestEnvironmentUnittest:
     r'''Isolated unit tests for environment helpers.'''
-
-    def test_multi_cuda_does_not_init_process_group(
-            self,
-    ) -> None:
-        r'''Multi-GPU cfg does not call init_process_group.'''
-        # Arrange
-        cfg = _env_cfg(accelerator="gpu", devices=2)
-
-        # Act & Assert
-        with patch.object(
-            lightning.fabric.Fabric,
-            "__init__",
-            return_value=None,
-        ):
-            with patch(
-                "torch.cuda.is_available",
-                return_value=True,
-            ):
-                with patch(
-                    "torch.distributed"
-                    ".init_process_group",
-                ) as mock_init:
-                    setup_environment(cfg)
-
-        mock_init.assert_not_called()
-
-    def test_multi_cuda(self) -> None:
-        r'''Multi-GPU config returns a Fabric instance.'''
-        # Arrange
-        cfg = _env_cfg(accelerator="gpu", devices=2)
-
-        # Act
-        with patch.object(
-            lightning.fabric.Fabric,
-            "__init__",
-            return_value=None,
-        ):
-            with patch(
-                "torch.cuda.is_available",
-                return_value=True,
-            ):
-                result = setup_environment(cfg)
-
-        # Assert
-        assert isinstance(result, lightning.fabric.Fabric)
 
     def test_scheduler_path(self) -> None:
         r'''Scheduler path uses distributed.Client.'''
@@ -236,22 +187,3 @@ class TestEnvironmentUnittest:
         mock_client.assert_called_once_with(
             fake_cluster,
         )
-
-
-# -----------------------------------------------------------
-# Edge cases
-# -----------------------------------------------------------
-
-class TestEnvironmentEdgeCases:
-    r'''Boundary condition tests for environment functions.'''
-
-    def test_list_of_devices(self) -> None:
-        r'''Multi-device config returns a Fabric instance.'''
-        # Arrange
-        cfg = _env_cfg(accelerator="cpu", devices=2)
-
-        # Act
-        result = setup_environment(cfg)
-
-        # Assert
-        assert isinstance(result, lightning.fabric.Fabric)

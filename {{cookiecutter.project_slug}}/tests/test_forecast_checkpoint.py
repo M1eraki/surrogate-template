@@ -703,3 +703,283 @@ class TestCheckpointErrors:
             "unexpected" in r.message.lower()
             for r in caplog.records
         )
+
+
+# -----------------------------------------------------------
+# Helper for compiled-key checkpoints
+# -----------------------------------------------------------
+
+def _make_compiled_training_checkpoint(
+        instance: SimpleForecast,
+        network_weight: float = 1.0,
+        network_bias: float = 0.0,
+        ema_weight: Optional[float] = None,
+        ema_bias: Optional[float] = None,
+) -> Dict[str, Any]:
+    r'''Return a training checkpoint with _orig_mod keys.
+
+    Simulates a checkpoint saved from a torch.compile-wrapped
+    training run where state_dict keys contain the
+    ``._orig_mod`` infix.
+
+    Parameters
+    ----------
+    instance : SimpleForecast
+        Module whose state_dict provides the key layout.
+    network_weight : float, optional
+        Fill value for network weight. Default is 1.0.
+    network_bias : float, optional
+        Fill value for network bias. Default is 0.0.
+    ema_weight : float or None, optional
+        Fill value for EMA weight. Default is None.
+    ema_bias : float or None, optional
+        Fill value for EMA bias. Default is None.
+
+    Returns
+    -------
+    Dict[str, Any]
+        Training-style checkpoint with ``_orig_mod`` keys.
+    '''
+    state_dict: Dict[str, Any] = {}
+    for key, value in instance.state_dict().items():
+        compiled_key = key.replace(
+            "network.", "network._orig_mod.",
+        )
+        state_dict[compiled_key] = value.clone()
+    state_dict[
+        "network._orig_mod.linear.weight"
+    ] = torch.full_like(
+        instance.network.linear.weight,
+        fill_value=network_weight,
+    )
+    state_dict[
+        "network._orig_mod.linear.bias"
+    ] = torch.full_like(
+        instance.network.linear.bias,
+        fill_value=network_bias,
+    )
+    if ema_weight is not None:
+        state_dict[
+            "ema_network.module._orig_mod"
+            ".linear.weight"
+        ] = torch.full_like(
+            instance.network.linear.weight,
+            fill_value=ema_weight,
+        )
+        state_dict[
+            "ema_network.module._orig_mod"
+            ".linear.bias"
+        ] = torch.full_like(
+            instance.network.linear.bias,
+            fill_value=(
+                0.0 if ema_bias is None else ema_bias
+            ),
+        )
+        state_dict[
+            "ema_network.n_averaged"
+        ] = torch.tensor(8)
+    return {"state_dict": state_dict}
+
+
+# -----------------------------------------------------------
+# Compiled checkpoint unit tests
+# -----------------------------------------------------------
+
+class TestCompiledCheckpointUnittest:
+    r'''Unit tests for _strip_compiled_prefix helper.'''
+
+    def test_strip_compiled_prefix_cleans_keys(
+            self,
+    ) -> None:
+        r'''_strip_compiled_prefix removes _orig_mod from keys.'''
+        # TDD: implementation pending
+        from {{cookiecutter.project_slug}}.forecast.checkpoint import (
+            _strip_compiled_prefix,
+        )
+
+        # Arrange
+        state_dict = {
+            "network._orig_mod.linear.weight": (
+                torch.tensor([1.0])
+            ),
+            "network._orig_mod.linear.bias": (
+                torch.tensor([2.0])
+            ),
+        }
+
+        # Act
+        result = _strip_compiled_prefix(state_dict)
+
+        # Assert
+        assert "network.linear.weight" in result
+        assert "network.linear.bias" in result
+        assert all(
+            "._orig_mod" not in k for k in result
+        )
+
+    def test_strip_compiled_prefix_noop_on_clean_keys(
+            self,
+    ) -> None:
+        r'''_strip_compiled_prefix is a no-op for clean keys.'''
+        # TDD: implementation pending
+        from {{cookiecutter.project_slug}}.forecast.checkpoint import (
+            _strip_compiled_prefix,
+        )
+
+        # Arrange
+        state_dict = {
+            "network.linear.weight": (
+                torch.tensor([1.0])
+            ),
+            "network.linear.bias": (
+                torch.tensor([2.0])
+            ),
+        }
+
+        # Act
+        result = _strip_compiled_prefix(state_dict)
+
+        # Assert
+        assert set(result.keys()) == set(
+            state_dict.keys()
+        )
+        torch.testing.assert_close(
+            result["network.linear.weight"],
+            state_dict["network.linear.weight"],
+        )
+
+
+# -----------------------------------------------------------
+# Compiled checkpoint functional tests
+# -----------------------------------------------------------
+
+class TestCompiledCheckpointFunctional:
+    r'''End-to-end tests for loading compiled checkpoints.'''
+
+    def test_loads_compiled_checkpoint(self) -> None:
+        r'''Compiled checkpoint keys load into forecast module.'''
+        # Arrange
+        cfg = _model_cfg(
+            ckpt_path="/fake/path.ckpt",
+        )
+        instance = _build_simple_forecast()
+        checkpoint = _make_compiled_training_checkpoint(
+            instance,
+            network_weight=3.5,
+            network_bias=4.5,
+        )
+
+        # Act
+        with patch(
+            f"{_CKPT}.instantiate",
+            return_value=instance,
+        ):
+            with patch(
+                "torch.load",
+                return_value=checkpoint,
+            ):
+                model = load_forecast_model(
+                    cfg,
+                    fabric=_make_test_fabric(),
+                )
+
+        # Assert
+        torch.testing.assert_close(
+            model.module.network.linear.weight,
+            torch.full_like(
+                model.module.network.linear.weight,
+                fill_value=3.5,
+            ),
+        )
+        torch.testing.assert_close(
+            model.module.network.linear.bias,
+            torch.full_like(
+                model.module.network.linear.bias,
+                fill_value=4.5,
+            ),
+        )
+
+    def test_loads_compiled_ema_checkpoint(
+            self,
+    ) -> None:
+        r'''Compiled EMA checkpoint keys load correctly.'''
+        # Arrange
+        cfg = _model_cfg(
+            ckpt_path="/fake/path.ckpt",
+            load_ema=True,
+        )
+        instance = _build_simple_forecast()
+        checkpoint = _make_compiled_training_checkpoint(
+            instance,
+            network_weight=-1.0,
+            network_bias=-2.0,
+            ema_weight=5.5,
+            ema_bias=6.5,
+        )
+
+        # Act
+        with patch(
+            f"{_CKPT}.instantiate",
+            return_value=instance,
+        ):
+            with patch(
+                "torch.load",
+                return_value=checkpoint,
+            ):
+                model = load_forecast_model(
+                    cfg,
+                    fabric=_make_test_fabric(),
+                )
+
+        # Assert
+        torch.testing.assert_close(
+            model.module.network.linear.weight,
+            torch.full_like(
+                model.module.network.linear.weight,
+                fill_value=5.5,
+            ),
+        )
+        torch.testing.assert_close(
+            model.module.network.linear.bias,
+            torch.full_like(
+                model.module.network.linear.bias,
+                fill_value=6.5,
+            ),
+        )
+
+    def test_compiled_checkpoint_no_missing_keys_warning(
+            self,
+            caplog: pytest.LogCaptureFixture,
+    ) -> None:
+        r'''No missing-keys warning for compiled checkpoints.'''
+        # Arrange
+        cfg = _model_cfg(
+            ckpt_path="/fake/path.ckpt",
+        )
+        instance = _build_simple_forecast()
+        checkpoint = _make_compiled_training_checkpoint(
+            instance,
+            network_weight=1.0,
+            network_bias=0.0,
+        )
+
+        # Act
+        with patch(
+            f"{_CKPT}.instantiate",
+            return_value=instance,
+        ):
+            with patch(
+                "torch.load",
+                return_value=checkpoint,
+            ):
+                with caplog.at_level(logging.WARNING):
+                    load_forecast_model(
+                        cfg,
+                        fabric=_make_test_fabric(),
+                    )
+
+        # Assert -- no missing keys warning
+        assert not any(
+            "missing" in r.message.lower()
+            for r in caplog.records
+        )

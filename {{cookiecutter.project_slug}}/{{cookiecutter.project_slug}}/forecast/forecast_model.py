@@ -318,7 +318,35 @@ class ForecastModel(object):
                     f"n_out_steps={self.n_out_steps}"
                 )
 
-    def _step(
+    def _update_rolling_state(
+            self,
+            output_tuple: Tuple[torch.Tensor, ...],
+    ) -> None:
+        r'''
+        Update the rolling-window state with new predictions.
+
+        Concatenates the current state with the module output
+        along dimension 1 and keeps only the last
+        ``n_in_steps`` time steps.
+
+        Parameters
+        ----------
+        output_tuple : Tuple[torch.Tensor, ...]
+            Module output tensors, one per state variable.
+        '''
+        new_state = {}
+        for i, var_name in enumerate(self._state.keys()):
+            old_window = self._state[var_name]
+            new_prediction = output_tuple[i]
+            combined = torch.cat(
+                [old_window, new_prediction], dim=1,
+            )
+            new_state[var_name] = (
+                combined[:, -self.n_in_steps:]
+            )
+        self._state = new_state
+
+    def _autoregressive_step(
             self,
             forcings: Optional[
                 Dict[str, np.ndarray]
@@ -363,21 +391,44 @@ class ForecastModel(object):
             output_tuple = (output_tuple,)
 
         self._validate_output_tuple(output_tuple)
-
-        # Rolling window state update
-        new_state = {}
-        for i, var_name in enumerate(self._state.keys()):
-            old_window = self._state[var_name]
-            new_prediction = output_tuple[i]
-            combined = torch.cat(
-                [old_window, new_prediction], dim=1,
-            )
-            new_state[var_name] = (
-                combined[:, -self.n_in_steps:]
-            )
-
-        self._state = new_state
+        self._update_rolling_state(output_tuple)
         return output_tuple
+
+    def _slice_forcing_window(
+            self,
+            forcings: Dict[str, np.ndarray],
+            step_index: int,
+    ) -> Dict[str, np.ndarray]:
+        r'''
+        Extract a forcing window for a single step.
+
+        Slices each forcing array along dimension 1 to
+        produce the window of
+        ``n_in_steps + n_out_steps`` time steps needed for
+        one autoregressive call.
+
+        Parameters
+        ----------
+        forcings : Dict[str, np.ndarray]
+            Full forcing arrays.
+        step_index : int
+            Current step index.
+
+        Returns
+        -------
+        Dict[str, np.ndarray]
+            Sliced forcing window.
+        '''
+        start_idx = step_index * self.n_out_steps
+        end_idx = (
+            start_idx
+            + self.n_in_steps
+            + self.n_out_steps
+        )
+        return {
+            k: v[:, start_idx:end_idx]
+            for k, v in forcings.items()
+        }
 
     def advance(
             self,
@@ -389,7 +440,7 @@ class ForecastModel(object):
         r'''
         Advance the model by ``n`` autoregressive steps.
 
-        Calls :meth:`_step` ``n`` times, slicing forcings
+        Calls :meth:`_autoregressive_step` ``n`` times, slicing forcings
         along the time dimension at each call. Predictions are
         concatenated into arrays with shape
         ``(batch, n * n_out_steps, ...)``.
@@ -414,17 +465,12 @@ class ForecastModel(object):
         accum: Dict[str, list] = {k: [] for k in self._state}
         for i in range(n):
             if forcings is not None:
-                start_idx = i * self.n_out_steps
-                end_idx = (
-                    start_idx
-                    + self.n_in_steps
-                    + self.n_out_steps
+                curr_forcings = (
+                    self._slice_forcing_window(
+                        forcings, i,
+                    )
                 )
-                curr_forcings = {
-                    k: v[:, start_idx:end_idx]
-                    for k, v in forcings.items()
-                }
-            output_tuple = self._step(
+            output_tuple = self._autoregressive_step(
                 forcings=curr_forcings,
             )
             for j, var_name in enumerate(

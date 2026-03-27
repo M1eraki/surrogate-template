@@ -30,6 +30,35 @@ main_logger = logging.getLogger(__name__)
 __all__ = ["load_forecast_model"]
 
 
+def _strip_compiled_prefix(
+        state_dict: Dict[str, Any],
+) -> Dict[str, Any]:
+    r'''
+    Strip ``._orig_mod`` infixes from state-dict keys.
+
+    Checkpoints saved from ``torch.compile``-wrapped
+    networks contain an ``_orig_mod`` path segment
+    (e.g. ``network._orig_mod.linear.weight``).  This
+    function normalizes those keys back to their
+    uncompiled form.
+
+    Parameters
+    ----------
+    state_dict : Dict[str, Any]
+        Raw state dictionary, possibly with compiled
+        key prefixes.
+
+    Returns
+    -------
+    Dict[str, Any]
+        State dictionary with clean keys.
+    '''
+    return {
+        key.replace("._orig_mod", ""): value
+        for key, value in state_dict.items()
+    }
+
+
 def _unwrap_checkpoint_state_dict(
         checkpoint: Dict[str, Any],
 ) -> Dict[str, Any]:
@@ -115,7 +144,9 @@ def _prepare_checkpoint_state_dict(
         Filtered state dictionary containing only keys used
         by the forecast module.
     '''
-    state_dict = _unwrap_checkpoint_state_dict(checkpoint)
+    state_dict = _strip_compiled_prefix(
+        _unwrap_checkpoint_state_dict(checkpoint)
+    )
     prepared_state_dict = {
         key: value
         for key, value in state_dict.items()
@@ -225,7 +256,7 @@ def load_forecast_model(
     forecast_model = ForecastModel(
         module=forecast_module,
         fabric=fabric,
-        compile=cfg.compile,
+        compile=False,
         n_in_steps=cfg.get("n_in_steps", 1),
         n_out_steps=cfg.get("n_out_steps", 1),
     )

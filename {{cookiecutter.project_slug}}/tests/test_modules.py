@@ -294,6 +294,9 @@ def _build_forecast_module(
 
 def _build_training_module(
         ema_rate: float = 0.0,
+        lr: float = 1e-3,
+        lr_warmup_steps: int = 5000,
+        total_steps: int = 20,
 ) -> _ProbeTrainingModule:
     r'''Create probe training module with small network.'''
     network = _ProbeNet()
@@ -309,8 +312,9 @@ def _build_training_module(
         post_pipeline=post_pipeline,
         ema_rate=ema_rate,
         weight_decay=0.1,
-        total_steps=20,
-        lr=1e-3,
+        total_steps=total_steps,
+        lr=lr,
+        lr_warmup_steps=lr_warmup_steps,
     )
 
 
@@ -404,9 +408,15 @@ class TestModulesFunctional:
         assert module.aux_prefixes == ["val"]
         assert "loss" in out
 
-    def test_configure_optimizers(self) -> None:
-        r'''Optimizer has wd/no-wd parameter groups.'''
-        module = _build_training_module()
+    def test_configure_optimizers_uses_linear_warmup_then_cosine_decay(
+            self,
+    ) -> None:
+        r'''configure_optimizers uses linear warmup then cosine decay.'''
+        module = _build_training_module(
+            lr=1.0,
+            lr_warmup_steps=3,
+            total_steps=6,
+        )
         opt_cfg = module.configure_optimizers()
         optimizer = opt_cfg["optimizer"]
         scheduler = opt_cfg["lr_scheduler"][
@@ -416,12 +426,31 @@ class TestModulesFunctional:
         assert isinstance(
             optimizer, torch.optim.AdamW,
         )
-        assert isinstance(
+        assert len(optimizer.param_groups) == 2
+        assert not isinstance(
             scheduler,
             torch.optim.lr_scheduler
             .CosineAnnealingWarmRestarts,
         )
-        assert len(optimizer.param_groups) == 2
+
+        recorded_lrs = [
+            optimizer.param_groups[0]["lr"],
+        ]
+        for _ in range(module.total_steps):
+            optimizer.step()
+            scheduler.step()
+            recorded_lrs.append(
+                optimizer.param_groups[0]["lr"],
+            )
+
+        assert recorded_lrs[0] == pytest.approx(1e-3)
+        assert recorded_lrs[1] > recorded_lrs[0]
+        assert recorded_lrs[2] > recorded_lrs[1]
+        assert recorded_lrs[module.lr_warmup_steps] == pytest.approx(1.0)
+        assert recorded_lrs[module.lr_warmup_steps + 1] < recorded_lrs[
+            module.lr_warmup_steps
+        ]
+        assert recorded_lrs[-1] == pytest.approx(1e-6)
 
         wd_group = optimizer.param_groups[0]
         nowd_group = optimizer.param_groups[1]
@@ -475,6 +504,75 @@ class TestModulesFunctional:
         frozen_id = id(module.network.frozen)
         assert frozen_id not in wd_ids
         assert frozen_id not in nowd_ids
+
+    def test_configure_optimizers_uses_linear_warmup_only(
+            self,
+    ) -> None:
+        r'''configure_optimizers uses only linear warmup if no remainder.'''
+        module = _build_training_module(
+            lr=1.0,
+            lr_warmup_steps=4,
+            total_steps=4,
+        )
+        opt_cfg = module.configure_optimizers()
+        optimizer = opt_cfg["optimizer"]
+        scheduler = opt_cfg["lr_scheduler"][
+            "scheduler"
+        ]
+
+        assert isinstance(
+            scheduler,
+            torch.optim.lr_scheduler.LinearLR,
+        )
+
+        recorded_lrs = [
+            optimizer.param_groups[0]["lr"],
+        ]
+        for _ in range(module.lr_warmup_steps):
+            optimizer.step()
+            scheduler.step()
+            recorded_lrs.append(
+                optimizer.param_groups[0]["lr"],
+            )
+
+        assert recorded_lrs[0] == pytest.approx(1e-3)
+        assert recorded_lrs[-1] == pytest.approx(1.0)
+        assert recorded_lrs[1] > recorded_lrs[0]
+        assert recorded_lrs[2] > recorded_lrs[1]
+
+    def test_configure_optimizers_uses_cosine_without_warmup(
+            self,
+    ) -> None:
+        r'''configure_optimizers uses cosine schedule when warmup is zero.'''
+        module = _build_training_module(
+            lr=1.0,
+            lr_warmup_steps=0,
+            total_steps=5,
+        )
+        opt_cfg = module.configure_optimizers()
+        optimizer = opt_cfg["optimizer"]
+        scheduler = opt_cfg["lr_scheduler"][
+            "scheduler"
+        ]
+
+        assert isinstance(
+            scheduler,
+            torch.optim.lr_scheduler.CosineAnnealingLR,
+        )
+
+        recorded_lrs = [
+            optimizer.param_groups[0]["lr"],
+        ]
+        for _ in range(module.total_steps):
+            optimizer.step()
+            scheduler.step()
+            recorded_lrs.append(
+                optimizer.param_groups[0]["lr"],
+            )
+
+        assert recorded_lrs[0] == pytest.approx(1.0)
+        assert recorded_lrs[1] < recorded_lrs[0]
+        assert recorded_lrs[-1] == pytest.approx(1e-6)
 
     def test_process_inputs_contract(self) -> None:
         r'''Processed channels equal flattened time-var.'''
@@ -736,3 +834,73 @@ class TestModulesErrors:
             ),
         ):
             split_wd_params(model)
+
+
+# -----------------------------------------------------------
+# Compiled network state_dict tests
+# -----------------------------------------------------------
+
+class TestTrainingModuleCompiledKeys:
+    r'''Tests for state_dict key normalization when network
+    is compiled with torch.compile.'''
+
+    def test_state_dict_clean_when_network_compiled(
+            self,
+    ) -> None:
+        r'''Compiled network state_dict has no _orig_mod keys.'''
+        # Arrange
+        module = _build_training_module()
+        module.network = torch.compile(
+            module.network, backend="eager",
+        )
+
+        # Act
+        state = module.state_dict()
+
+        # Assert
+        for key in state:
+            assert "._orig_mod" not in key, (
+                f"Key {key!r} contains ._orig_mod"
+            )
+
+    def test_state_dict_clean_when_network_not_compiled(
+            self,
+    ) -> None:
+        r'''Uncompiled network state_dict has no _orig_mod keys.'''
+        # Arrange
+        module = _build_training_module()
+
+        # Act
+        state = module.state_dict()
+
+        # Assert
+        for key in state:
+            assert "._orig_mod" not in key, (
+                f"Key {key!r} contains ._orig_mod"
+            )
+
+    def test_state_dict_ema_keys_clean_when_compiled(
+            self,
+    ) -> None:
+        r'''EMA keys have no _orig_mod after compile.'''
+        # Arrange
+        module = _build_training_module(ema_rate=0.0)
+        module.network = torch.compile(
+            module.network, backend="eager",
+        )
+
+        # Act
+        state = module.state_dict()
+
+        # Assert
+        ema_keys = [
+            k for k in state
+            if k.startswith("ema_network.module.")
+        ]
+        assert len(ema_keys) > 0, (
+            "Expected EMA keys in state_dict"
+        )
+        for key in ema_keys:
+            assert "._orig_mod" not in key, (
+                f"EMA key {key!r} contains ._orig_mod"
+            )

@@ -43,14 +43,14 @@ pip install -e .
 There are several example repository that have used this template. If you want
 that your repository is shown here, create a GitHub issue or contact me.
 
-- [Beginner example](https://github.com/cerea-daml/surrogate-template-example-beginner)
+- [Beginner example](https://github.com/flow-esm/template-example-beginner)
   The beginner example instantiates a deterministic neural network to forecast
   several variables from the ERA5 dataset at a coarse 64x32 resolution.
-- [Advanced example](https://github.com/cerea-daml/surrogate-template-example-advanced)
+- [Advanced example](https://github.com/flow-exm/template-example-advanced) 🔜
   The advanced example trains a generative flow model with a transformer
   architecture for weather forecasting based on surface and level data from the
   ERA5 reanalysis at a coarse 64x32 resolution.
-- [GenSIM](https://github.com/cerea-daml/gensim)
+- [GenSIM](https://github.com/flow-esm/gensim)
   🔜 The next version of the Generative Sea-Ice Model will be based on this
   template. GenSIM instantiates a transformer architecture with a censored
   generative flow for sea-ice forecasting and simulations at mesoscale

@@ -4,9 +4,11 @@
 # merges the delta into your current branch.
 #
 # Usage:
-#   ./sync-template.sh              # Check for updates (dry run)
-#   ./sync-template.sh --merge      # Update template-sync and merge
-#   ./sync-template.sh --help       # Show this help
+#   ./sync-template.sh                        # Check for updates (dry run)
+#   ./sync-template.sh --merge                # Update template-sync and merge
+#   ./sync-template.sh --set-remote <url>     # Change the template repo URL
+#   ./sync-template.sh --set-branch <branch>  # Change the tracked branch
+#   ./sync-template.sh --help                 # Show this help
 #
 
 set -euo pipefail
@@ -79,19 +81,30 @@ read_context() {
     echo "$val"
 }
 
-# Write a new template_sha into the metadata file in-place.
-update_meta_sha() {
-    local new_sha="$1"
+# Write a new value for any top-level key in a metadata file in-place.
+# $1 = key; $2 = new value; $3 = path to metadata file (defaults to $METADATA_FILE)
+update_meta_value() {
+    local key="$1"
+    local value="$2"
+    local meta_path="${3:-$METADATA_FILE}"
     if command -v jq &>/dev/null; then
         local tmp
         tmp=$(mktemp)
-        jq --arg sha "$new_sha" '.template_sha = $sha' "$METADATA_FILE" > "$tmp"
-        mv "$tmp" "$METADATA_FILE"
+        jq --arg v "$value" ".$key = \$v" "$meta_path" > "$tmp"
+        mv "$tmp" "$meta_path"
     else
-        sed -i.bak "s/\"template_sha\": \"[^\"]*\"/\"template_sha\": \"$new_sha\"/" \
-            "$METADATA_FILE"
-        rm -f "${METADATA_FILE}.bak"
+        sed -i.bak "s|\"$key\": \"[^\"]*\"|\"$key\": \"$value\"|" \
+            "$meta_path"
+        rm -f "${meta_path}.bak"
     fi
+}
+
+# Write a new template_sha into a metadata file in-place.
+# $1 = new SHA; $2 = path to metadata file (defaults to $METADATA_FILE)
+update_meta_sha() {
+    local new_sha="$1"
+    local meta_path="${2:-$METADATA_FILE}"
+    update_meta_value "template_sha" "$new_sha" "$meta_path"
 }
 
 load_metadata() {
@@ -131,6 +144,13 @@ load_metadata() {
 check_git_clean() {
     if ! git diff --quiet || ! git diff --cached --quiet; then
         print_warning "Working directory has uncommitted changes."
+        print_info "Stash or commit your changes before syncing."
+        exit 1
+    fi
+    local untracked
+    untracked=$(git ls-files --others --exclude-standard)
+    if [ -n "$untracked" ]; then
+        print_warning "Working directory has untracked files."
         print_info "Stash or commit your changes before syncing."
         exit 1
     fi
@@ -194,6 +214,7 @@ render_template() {
         template_branch="$TEMPLATE_BRANCH"
 
     print_success "Template rendered."
+    trap - RETURN
 }
 
 # ---------------------------------------------------------------------------
@@ -213,36 +234,74 @@ ensure_template_sync_branch() {
 apply_rendered_to_sync_branch() {
     local rendered_root="$1"   # path to <render_dir>/<project_slug>/
     local new_sha="$2"
-    local original_branch
-    original_branch=$(git rev-parse --abbrev-ref HEAD)
 
-    git checkout template-sync
+    # Remove stale worktree registrations left by previous interrupted runs.
+    git worktree prune
+
+    # Work in a temporary worktree so the main working tree is never touched.
+    local worktree_dir
+    worktree_dir=$(mktemp -d)
+    rmdir "$worktree_dir"   # git worktree add creates the directory itself
+    if ! git worktree add "$worktree_dir" template-sync; then
+        print_error "Failed to create worktree for template-sync."
+        print_info "Try running: git worktree list  and  git worktree prune"
+        return 1
+    fi
+    # shellcheck disable=SC2064
+    trap "git worktree remove --force '$worktree_dir' 2>/dev/null || true" RETURN
 
     # Replace all tracked files with the rendered output.
-    # Keep .git and .cookiecutter-metadata.json untouched.
-    git ls-files -z | xargs -0 git rm -f --quiet
+    git -C "$worktree_dir" ls-files -z \
+        | xargs -0 git -C "$worktree_dir" rm -f --quiet
 
-    rsync -a --exclude='.git' "$rendered_root/" .
+    rsync -a --exclude='.git' "$rendered_root/" "$worktree_dir/"
 
-    # Update metadata SHA on the template-sync branch.
-    update_meta_sha "$new_sha"
+    # Update metadata SHA inside the worktree.
+    update_meta_sha "$new_sha" "$worktree_dir/$METADATA_FILE"
 
-    git add -A
-    if git diff --cached --quiet; then
+    git -C "$worktree_dir" add -A
+    if git -C "$worktree_dir" diff --cached --quiet; then
         print_info "No changes to template-sync after rendering."
-        git checkout "$original_branch"
         return 1   # signal: nothing changed
     fi
 
-    git commit -m "chore: Sync template to ${new_sha:0:12}"
+    git -C "$worktree_dir" commit -m "chore: Sync template to ${new_sha:0:12}"
     print_success "template-sync updated."
-    git checkout "$original_branch"
+    trap - RETURN
     return 0
 }
 
 # ---------------------------------------------------------------------------
 # Commands
 # ---------------------------------------------------------------------------
+cmd_set_remote() {
+    local new_url="$1"
+    print_header "Updating Template Remote"
+    print_info "Old: $TEMPLATE_REPO"
+    print_info "New: $new_url"
+
+    update_meta_value "template_repo" "$new_url"
+    print_success "template_repo updated in $METADATA_FILE."
+
+    if git remote get-url template &>/dev/null; then
+        git remote set-url template "$new_url"
+        print_success "Git 'template' remote URL updated."
+    else
+        print_info "Git 'template' remote not yet added; it will be" \
+                   "added automatically on the next --check or --merge."
+    fi
+}
+
+cmd_set_branch() {
+    local new_branch_name="$1"
+    print_header "Updating Template Branch"
+    print_info "Old: $TEMPLATE_BRANCH"
+    print_info "New: $new_branch_name"
+
+    update_meta_value "template_branch" "$new_branch_name"
+    print_success "template_branch updated in $METADATA_FILE."
+}
+
 show_usage() {
     cat <<EOF
 ${BLUE}Cookiecutter Template Sync${NC}
@@ -255,6 +314,9 @@ ${YELLOW}Options:${NC}
   --merge              Re-render template, update template-sync, merge into
                        current branch
   --status             Show branch and metadata status
+  --set-remote <url>   Update template_repo in $METADATA_FILE (and the
+                       'template' git remote if it already exists)
+  --set-branch <name>  Update template_branch in $METADATA_FILE
   --help               Show this help
 
 ${YELLOW}Workflow:${NC}
@@ -348,7 +410,6 @@ cmd_merge() {
             ;;
     esac
 
-    local render_dir
     render_dir=$(mktemp -d)
     trap 'rm -rf "$render_dir"' EXIT
 
@@ -366,40 +427,28 @@ cmd_merge() {
     current_branch=$(git rev-parse --abbrev-ref HEAD)
 
     if apply_rendered_to_sync_branch "$rendered_root" "$new_sha"; then
-        # Guarantee metadata is updated on the working branch prior to merge.
-        update_meta_sha "$new_sha"
-
         echo ""
         print_info "Merging template-sync into $current_branch..."
         local MERGE_SUBJECT="Merging of template into repository (${STORED_SHA:0:12} -> ${new_sha:0:12})"
-        local MERGE_BODY=""
+        local merge_args=(git merge --no-ff -m "$MERGE_SUBJECT")
         if [ -n "$COMMIT_LOG" ]; then
-            MERGE_BODY="$COMMIT_LOG"
+            merge_args+=(-m "$COMMIT_LOG")
         fi
-
-        # Create the merge commit first, then rewrite its message only after
-        # the merge has succeeded so conflict resolution does not leave behind
-        # a misleading history entry.
-        local merge_args=(git merge --no-ff --no-edit template-sync)
+        merge_args+=(template-sync)
 
         if "${merge_args[@]}"; then
+            # Update metadata SHA after the merge so we do not
+            # dirty the tree before the merge commit is created.
+            update_meta_sha "$new_sha"
             if git ls-files --error-unmatch "$METADATA_FILE" >/dev/null 2>&1; then
                 git add "$METADATA_FILE"
+                if ! git diff --cached --quiet; then
+                    git commit -m "chore: Update template_sha to ${new_sha:0:12}"
+                fi
             else
                 print_info "$METADATA_FILE is not tracked; skipping metadata add."
             fi
 
-            local amend_args=(git commit --amend -m "$MERGE_SUBJECT")
-            if [ -n "$MERGE_BODY" ]; then
-                amend_args+=(-m "$MERGE_BODY")
-            fi
-
-            if "${amend_args[@]}"; then
-                :
-            else
-                print_error "Failed to amend merge commit message."
-                exit 1
-            fi
             print_success "Merge complete. Template SHA updated to ${new_sha:0:12}."
             echo ""
             print_info "Next steps:"
@@ -407,6 +456,9 @@ cmd_merge() {
             echo "  2. Run tests"
             echo "  3. Push when ready"
         else
+            # Merge had conflicts — update metadata so the user
+            # does not have to do it manually after resolving.
+            update_meta_sha "$new_sha"
             print_warning "Merge conflicts detected. Template SHA updated to ${new_sha:0:12} in metadata."
             echo ""
             print_info "Resolve conflicts, then:"
@@ -449,22 +501,55 @@ cmd_status() {
 # Entry point
 # ---------------------------------------------------------------------------
 main() {
-    local cmd="${1:---check}"
+    local cmd="--check"
+    local new_repo=""
+    local new_branch_name=""
 
-    check_metadata
-    load_metadata
+    while [[ $# -gt 0 ]]; do
+        case "$1" in
+            --check|--merge|--status|--help)
+                cmd="$1"
+                shift
+                ;;
+            --set-remote)
+                if [[ -z "${2:-}" ]]; then
+                    print_error "--set-remote requires a URL argument."
+                    exit 1
+                fi
+                cmd="--set-remote"
+                new_repo="$2"
+                shift 2
+                ;;
+            --set-branch)
+                if [[ -z "${2:-}" ]]; then
+                    print_error "--set-branch requires a branch name."
+                    exit 1
+                fi
+                cmd="--set-branch"
+                new_branch_name="$2"
+                shift 2
+                ;;
+            *)
+                print_error "Unknown option: $1"
+                echo ""
+                show_usage
+                exit 1
+                ;;
+        esac
+    done
+
+    if [[ "$cmd" != "--help" ]]; then
+        check_metadata
+        load_metadata
+    fi
 
     case "$cmd" in
-        --check)   cmd_check ;;
-        --merge)   cmd_merge ;;
-        --status)  cmd_status ;;
-        --help)    show_usage ;;
-        *)
-            print_error "Unknown option: $cmd"
-            echo ""
-            show_usage
-            exit 1
-            ;;
+        --check)      cmd_check ;;
+        --merge)      cmd_merge ;;
+        --status)     cmd_status ;;
+        --set-remote) cmd_set_remote "$new_repo" ;;
+        --set-branch) cmd_set_branch "$new_branch_name" ;;
+        --help)       show_usage ;;
     esac
 }
 
