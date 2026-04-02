@@ -37,6 +37,8 @@ class TrainDataModule(pl.LightningDataModule):
             self,
             data_path: str,
             state_variables: Iterable[str],
+            train_path: Optional[str] = None,
+            val_path: Optional[str] = None,
             forcing_variables: Optional[Iterable[str]] = None,
             auxiliary_path: Optional[str] = None,
             auxiliary_variables: Optional[Iterable[str]] = None,
@@ -54,9 +56,16 @@ class TrainDataModule(pl.LightningDataModule):
         ----------
         data_path : str
             Base path to the dataset directory containing `train.zarr` and
-            `val.zarr`.
+            `val.zarr`. Used as the fallback location when explicit
+            ``train_path`` or ``val_path`` are not provided.
         state_variables : Iterable[str]
             List of state variable names to include in the samples.
+        train_path : str, optional, default None
+            Explicit path to the training zarr store. Overrides
+            ``data_path/train.zarr`` when provided.
+        val_path : str, optional, default None
+            Explicit path to the validation zarr store. Overrides
+            ``data_path/val.zarr`` when provided.
         forcing_variables : Iterable[str], optional, default None
             List of forcing variable names to include in the samples. If None,
             no forcing variables are included.
@@ -84,6 +93,8 @@ class TrainDataModule(pl.LightningDataModule):
         self._train_dataset: Optional[TrainDataset] = None
         self._val_dataset: Optional[TrainDataset] = None
         self.data_path = data_path
+        self.train_path = train_path
+        self.val_path = val_path
         self.state_variables = state_variables
         self.forcing_variables = forcing_variables
         self.auxiliary_path = auxiliary_path
@@ -94,6 +105,31 @@ class TrainDataModule(pl.LightningDataModule):
         self.val_batch_size = val_batch_size
         self.n_workers = n_workers
         self.pin_memory = pin_memory
+
+    def _resolve_split_path(
+            self,
+            split_name: str,
+    ) -> str:
+        r'''
+        Resolve the zarr path for a dataset split.
+
+        Parameters
+        ----------
+        split_name : str
+            Either ``"train"`` or ``"val"``.
+
+        Returns
+        -------
+        str
+            Absolute or relative path to the requested split.
+        '''
+        if split_name == "train" and self.train_path is not None:
+            return self.train_path
+        if split_name == "val" and self.val_path is not None:
+            return self.val_path
+        return os.path.join(
+            self.data_path, f"{split_name}.zarr",
+        )
 
     def setup(self, stage: str) -> None:
         """
@@ -106,7 +142,7 @@ class TrainDataModule(pl.LightningDataModule):
         """
         if stage == "fit":
             self._train_dataset = TrainDataset(
-                os.path.join(self.data_path, "train.zarr"),
+                self._resolve_split_path("train"),
                 state_variables=self.state_variables,
                 forcing_variables=self.forcing_variables,
                 auxiliary_path=self.auxiliary_path,
@@ -116,7 +152,7 @@ class TrainDataModule(pl.LightningDataModule):
             )
         if stage in ("fit", "validate"):
             self._val_dataset = TrainDataset(
-                os.path.join(self.data_path, "val.zarr"),
+                self._resolve_split_path("val"),
                 state_variables=self.state_variables,
                 forcing_variables=self.forcing_variables,
                 auxiliary_path=self.auxiliary_path,

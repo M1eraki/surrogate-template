@@ -7,6 +7,7 @@
 
 # System modules
 import logging
+import re
 from typing import Dict, Iterable, Optional
 
 # External modules
@@ -14,6 +15,11 @@ import numpy as np
 import pandas as pd
 import xarray as xr
 from numpy.typing import ArrayLike
+
+try:
+    import cftime
+except ImportError:  # pragma: no cover
+    cftime = None
 
 # Internal modules
 
@@ -25,6 +31,32 @@ __all__ = [
     "InputReader",
     "dataset_to_numpy_dict",
 ]
+
+
+_TIME_UNIT_RE = re.compile(
+    r"^(?P<unit>\w+)\s+since\s+(?P<origin>.+)$"
+)
+_TIME_UNITS = {
+    "second": "s",
+    "seconds": "s",
+    "sec": "s",
+    "secs": "s",
+    "minute": "m",
+    "minutes": "m",
+    "min": "m",
+    "mins": "m",
+    "hour": "h",
+    "hours": "h",
+    "hr": "h",
+    "hrs": "h",
+    "day": "D",
+    "days": "D",
+}
+_PANDAS_CALENDARS = {
+    "standard",
+    "gregorian",
+    "proleptic_gregorian",
+}
 
 
 def dataset_to_numpy_dict(
@@ -85,6 +117,20 @@ class InputReader(object):
         Frequency string (e.g. ``"6h"``) for spacing
         between input steps. Required when
         ``n_in_steps > 1``. Default is ``None``.
+    time_variable : str or None, optional
+        Name of an auto-generated forcing variable
+        containing the per-step forecast time. When set,
+        forcings are considered enabled even if
+        ``forcing_variables`` is ``None``. Default is
+        ``None``.
+    time_units : str or None, optional
+        CF-style time units used when encoding decoded time
+        coordinates back to numeric values. Required when
+        ``time_variable`` is set and forecast inputs expose
+        decoded datetimes. Default is ``None``.
+    time_calendar : str or None, optional
+        Calendar name used together with ``time_units`` for
+        encoding forecast-step times. Default is ``None``.
     '''
     def __init__(
             self,
@@ -100,6 +146,9 @@ class InputReader(object):
             ] = None,
             n_in_steps: int = 1,
             step_freq: Optional[str] = None,
+            time_variable: Optional[str] = None,
+            time_units: Optional[str] = None,
+            time_calendar: Optional[str] = None,
     ) -> None:
         self._state_dataset: xr.Dataset
         self._forcing_dataset: Optional[
@@ -116,6 +165,9 @@ class InputReader(object):
         self.auxiliary_variables = auxiliary_variables
         self.n_in_steps = n_in_steps
         self.step_freq = step_freq
+        self.time_variable = time_variable
+        self.time_units = time_units
+        self.time_calendar = time_calendar
         self._open_datasets()
 
     @property
@@ -126,7 +178,121 @@ class InputReader(object):
     @property
     def use_forcings(self) -> bool:
         r'''Return True if forcing data is configured.'''
-        return self._forcing_dataset is not None
+        return (
+            self._forcing_dataset is not None
+            or self.time_variable is not None
+        )
+
+    def _encode_time_coord(
+            self,
+            time_coord: xr.DataArray,
+    ) -> np.ndarray:
+        r'''
+        Encode a decoded forecast time coordinate to numeric values.
+
+        Parameters
+        ----------
+        time_coord : xr.DataArray
+            Time coordinate with dims typically
+            ``("batch", "time_step")``.
+
+        Returns
+        -------
+        np.ndarray
+            Numeric time values with the same shape as
+            ``time_coord``.
+        '''
+        values = np.asarray(time_coord.values)
+        if np.issubdtype(values.dtype, np.number):
+            return values
+        if self.time_units is None:
+            raise ValueError(
+                "time_units must be provided when "
+                "time_variable is enabled and forecast "
+                "times are decoded datetimes."
+            )
+
+        calendar = (
+            "standard" if self.time_calendar is None
+            else str(self.time_calendar)
+        )
+        flat = values.reshape(-1)
+        if flat.size == 0:
+            return values.astype(np.float64)
+
+        if cftime is not None:
+            try:
+                encoded = cftime.date2num(
+                    flat.tolist(),
+                    units=self.time_units,
+                    calendar=calendar,
+                )
+                return np.asarray(
+                    encoded, dtype=np.float64,
+                ).reshape(values.shape)
+            except Exception:  # pragma: no cover
+                pass
+
+        if calendar not in _PANDAS_CALENDARS:
+            raise ValueError(
+                "Encoding forecast times for calendar "
+                f"'{calendar}' requires cftime."
+            )
+        match = _TIME_UNIT_RE.match(
+            self.time_units.strip()
+        )
+        if match is None:
+            raise ValueError(
+                f"Unsupported CF time units: "
+                f"{self.time_units}"
+            )
+        unit = match.group("unit").lower()
+        if unit not in _TIME_UNITS:
+            raise ValueError(
+                f"Unsupported CF time unit '{unit}' in "
+                f"{self.time_units}."
+            )
+        origin = pd.Timestamp(match.group("origin").strip())
+        timestamps = pd.to_datetime(flat)
+        delta = timestamps - origin
+        scale = pd.to_timedelta(1, unit=_TIME_UNITS[unit])
+        encoded = (
+            delta / scale
+        ).to_numpy(dtype=np.float64)
+        return encoded.reshape(values.shape)
+
+    def _attach_time_variable(
+            self,
+            ds: xr.Dataset,
+    ) -> xr.Dataset:
+        r'''
+        Materialize the selected forecast times as a data variable.
+
+        Parameters
+        ----------
+        ds : xr.Dataset
+            Dataset with a ``time`` coordinate on
+            ``("batch", "time_step")``.
+
+        Returns
+        -------
+        xr.Dataset
+            Dataset containing ``self.time_variable`` as a
+            regular data variable.
+        '''
+        if self.time_variable is None or "time" not in ds.coords:
+            return ds
+
+        encoded = self._encode_time_coord(ds.coords["time"])
+        time_var = xr.DataArray(
+            encoded,
+            dims=ds.coords["time"].dims,
+            attrs=ds.coords["time"].attrs,
+        )
+        temp_name = "__generated_time__"
+        ds = ds.assign({temp_name: time_var})
+        ds = self._drop_time_coord(ds)
+        return ds.rename({temp_name: self.time_variable})
 
     def _open_optional_dataset(
             self,
@@ -452,26 +618,39 @@ class InputReader(object):
         '''
         if (
             self._forcing_dataset is None
-            or self.forcing_variables is None
+            and self.time_variable is None
         ):
             raise ValueError(
                 "No forcing dataset configured "
                 "for loading"
             )
 
+        source_dataset = (
+            self._forcing_dataset
+            if self._forcing_dataset is not None
+            else self._state_dataset
+        )
+
         time_indexer = self._build_time_indexer(
             init_times=init_times,
             lead_times=lead_times,
         )
         ens_indexer = self._build_ensemble_indexer(
-            self._forcing_dataset, ens_mems,
+            source_dataset, ens_mems,
         )
 
-        ds = self._forcing_dataset.sel(
+        ds = source_dataset.sel(
             time=time_indexer, method="nearest",
         ).isel(
             ensemble=ens_indexer,
         ).transpose(
             "batch", "time_step", ...,
         )
+        ds = self._attach_time_variable(ds)
+        if (
+            self._forcing_dataset is None
+            and self.forcing_variables is None
+            and self.time_variable is not None
+        ):
+            ds = ds[[self.time_variable]]
         return self._drop_time_coord(ds)

@@ -1,0 +1,3 @@
+_target_: MyModel.modules.SameArchForecastModule
+
+state_key: ${data.state_variables.0}

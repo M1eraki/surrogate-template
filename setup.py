@@ -17,7 +17,7 @@ from setuptools import find_packages, setup
 setup(
     name='MyModel',
     packages=find_packages(
-        include=['MyModel']
+        include=['MyModel', 'MyModel.*']
     ),
     version='0.1',
     description='Surrogate modelling with PyTorch made easy.',

@@ -1,0 +1,36 @@
+defaults:
+  - override /data: branch_fusion_arches_like_datetime
+  - override /pre_pipeline: branch_level_surface_datetime
+  - override /post_pipeline: branch_level_surface_datetime
+  - override /network: branch_fusion_arches_like_datetime
+  - override /forecast_module: branch_level_surface_datetime
+  - _self_
+
+exp_name: branch_fusion_arches_like_datetime_forecast
+ckpt_path: data/models/branch_fusion_arches_like_datetime_train/best.ckpt
+
+io:
+  data_path: ${data.test_path}
+  state_variables: ${data.state_variables}
+  auxiliary_path: ${data.auxiliary_path}
+  auxiliary_variables: ${data.auxiliary_variables}
+  forcing_path: null
+  forcing_variables: ${data.forcing_variables}
+  store_path: data/forecasts/${exp_name}/forecast.zarr
+  recreate_store: false
+  restart: false
+
+batch_size: 16
+num_workers: 4
+n_in_steps: 1
+n_out_steps: 1
+ensemble_size: 1
+n_store_freq: 1
+init_freq: 6h
+step_freq: 6h
+lead_time: 10D
+
+trainer:
+  accelerator: gpu
+  devices: 1
+  precision: bf16-mixed

@@ -1,0 +1,11 @@
+_target_: MyModel.pipelines.PrePipeline
+
+state:
+  _target_: MyModel.pipelines.SingleStateSelectionNormalization
+  level_variable_indices: [0, 1, 2, 3, 4, 5]
+  surface_variable_indices: [6, 7, 8, 9]
+  surface_level_index: 0
+  stats_path: ${data.stats_path}
+  mean_key: in_mean
+  std_key: in_std
+  epsilon: 1.0e-6

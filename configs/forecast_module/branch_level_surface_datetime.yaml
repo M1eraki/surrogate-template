@@ -1,0 +1,16 @@
+_target_: MyModel.modules.LevelSurfaceResidualForecastModule
+
+state_key: ${data.state_variables.0}
+pipeline_key: state
+
+# If calendar_month/hour forcings exist in the forecast input store,
+# they will be forwarded to the network. Otherwise the forecast
+# pipeline auto-generates a per-step numeric time forcing and decodes
+# month/hour from it.
+calendar_month_key: calendar_month
+calendar_hour_key: calendar_hour
+time_key: time
+time_units: ${data.time_units}
+time_calendar: ${data.time_calendar}
+pseudo_time_key: null
+condition_time_index: -1

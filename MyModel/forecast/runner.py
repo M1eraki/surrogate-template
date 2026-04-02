@@ -160,6 +160,23 @@ def initialize_io(
     output_writer : OutputWriter
         Writer for forecast trajectories.
     '''
+    forecast_module_cfg = cfg.get(
+        "forecast_module", None,
+    )
+    time_variable = None
+    time_units = None
+    time_calendar = None
+    if forecast_module_cfg is not None:
+        time_variable = forecast_module_cfg.get(
+            "time_key", None,
+        )
+        time_units = forecast_module_cfg.get(
+            "time_units", None,
+        )
+        time_calendar = forecast_module_cfg.get(
+            "time_calendar", None,
+        )
+
     input_reader = InputReader(
         data_path=cfg.io.data_path,
         state_variables=cfg.io.state_variables,
@@ -169,6 +186,9 @@ def initialize_io(
         forcing_variables=cfg.io.forcing_variables,
         n_in_steps=cfg.get("n_in_steps", 1),
         step_freq=cfg.get("step_freq", None),
+        time_variable=time_variable,
+        time_units=time_units,
+        time_calendar=time_calendar,
     )
     init_times = pd.date_range(
         start=cfg.init_start,

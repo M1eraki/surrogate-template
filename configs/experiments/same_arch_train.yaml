@@ -1,0 +1,20 @@
+defaults:
+  - override /data: same_arch
+  - override /pre_pipeline: same_arch
+  - override /post_pipeline: same_arch
+  - override /network: same_arch_transformer
+  - override /train_module: same_arch
+  - _self_
+
+exp_name: same_arch_train
+batch_size: 8
+num_workers: 4
+
+trainer:
+  accelerator: gpu
+  devices: 1
+  precision: bf16-mixed
+  strategy: auto
+  num_nodes: 1
+  max_epochs: -1
+  max_steps: ${train_module.total_steps}

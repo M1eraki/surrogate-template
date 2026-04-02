@@ -540,6 +540,35 @@ class TestRunnerUnittest:
             assert call_kwargs["n_in_steps"] == 2
             assert call_kwargs["step_freq"] == "6h"
 
+    def test_initialize_io_passes_time_forcing_config(
+            self,
+            tmp_path: Any,
+    ) -> None:
+        r'''initialize_io forwards forecast-time decoding config.'''
+        cfg = _make_io_cfg(tmp_path)
+        cfg.forecast_module = OmegaConf.create({
+            "time_key": "time",
+            "time_units": "hours since 2020-01-01 00:00:00",
+            "time_calendar": "proleptic_gregorian",
+        })
+
+        with patch(
+            "MyModel"
+            ".forecast.runner.InputReader",
+            autospec=True,
+        ) as mock_reader:
+            initialize_io(cfg)
+            call_kwargs = mock_reader.call_args.kwargs
+            assert call_kwargs["time_variable"] == "time"
+            assert (
+                call_kwargs["time_units"]
+                == "hours since 2020-01-01 00:00:00"
+            )
+            assert (
+                call_kwargs["time_calendar"]
+                == "proleptic_gregorian"
+            )
+
     def test_count_none_init_returns_one(
             self,
     ) -> None:

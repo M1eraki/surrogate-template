@@ -172,6 +172,28 @@ class TestForecastInputFunctional:
         assert forcings["states_surface"].shape[0] == 2
         assert forcings["states_surface"].shape[1] == 4
 
+    def test_load_forcings_can_generate_time_variable(
+        self, zarr_path_no_ens,
+    ) -> None:
+        r'''load_forcings can return only an auto-generated time forcing.'''
+        reader = InputReader(
+            data_path=zarr_path_no_ens,
+            state_variables=["states_surface"],
+            time_variable="time",
+            time_units="hours since 2020-01-01 00:00:00",
+            time_calendar="proleptic_gregorian",
+        )
+
+        forcings = reader.load_forcings(
+            _INIT_TIMES[:1], np.array([0]), _LEAD_TIMES,
+        )
+
+        assert list(forcings.data_vars) == ["time"]
+        np.testing.assert_allclose(
+            forcings["time"].values,
+            np.array([[0.0, 6.0, 12.0, 18.0]]),
+        )
+
     def test_forcing_path_uses_separate_zarr_store(
         self,
         zarr_path_no_ens,
@@ -391,6 +413,18 @@ class TestForecastInputUnittest:
             data_path=zarr_path_no_ens,
             state_variables=["states_surface"],
             forcing_variables=["states_surface"],
+        )
+        assert reader.use_forcings is True
+
+    def test_use_forcings_true_when_time_variable_set(
+        self, zarr_path_no_ens,
+    ) -> None:
+        r'''use_forcings is True when an auto time forcing is enabled.'''
+        reader = InputReader(
+            data_path=zarr_path_no_ens,
+            state_variables=["states_surface"],
+            time_variable="time",
+            time_units="hours since 2020-01-01 00:00:00",
         )
         assert reader.use_forcings is True
 

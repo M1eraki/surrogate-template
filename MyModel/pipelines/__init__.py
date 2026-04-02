@@ -3,6 +3,14 @@ from .post_module import PostModule
 from .bounding import LowerBoundPrediction
 from .pipelines import PrePipeline, PostPipeline
 from .normalization import PreNormalization
+from .level_surface import (
+    LevelSurfaceResidualPrediction,
+    LevelSurfaceSelectionNormalization,
+)
+from .single_state import (
+    SingleStateResidualPrediction,
+    SingleStateSelectionNormalization,
+)
 from .tendency import TendencyPrediction
 
 
@@ -13,5 +21,9 @@ __all__ = [
     "PrePipeline",
     "PostPipeline",
     "PreNormalization",
+    "LevelSurfaceResidualPrediction",
+    "LevelSurfaceSelectionNormalization",
+    "SingleStateResidualPrediction",
+    "SingleStateSelectionNormalization",
     "TendencyPrediction",
 ]
