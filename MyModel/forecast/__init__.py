@@ -35,6 +35,7 @@ from .validation import (
     create_output_store,
     validate_dask_addresses,
 )
+from .training_config import resolve_forecast_config
 
 
 main_logger = logging.getLogger(__name__)
@@ -64,4 +65,5 @@ __all__ = [
     "validate_output_store",
     "create_output_store",
     "validate_dask_addresses",
+    "resolve_forecast_config",
 ]

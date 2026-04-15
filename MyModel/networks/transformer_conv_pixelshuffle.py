@@ -14,7 +14,10 @@ import torch
 import torch.nn as nn
 from einops import rearrange
 
-from .transformer import Transformer as BaseTransformer
+from .transformer import (
+    MixedPrecisionRMSNorm,
+    Transformer as BaseTransformer,
+)
 
 __all__ = [
     "Transformer",
@@ -77,7 +80,7 @@ class ConvPixelShuffleHead(nn.Module):
 
         hidden = int(hidden_channels or n_features)
         self.gate_layer = nn.Linear(n_embedding, n_features, bias=True)
-        self.in_norm = nn.RMSNorm(n_features)
+        self.in_norm = MixedPrecisionRMSNorm(n_features)
 
         self.pre = nn.Sequential(
             nn.Conv2d(n_features, hidden, kernel_size=3, padding=1, bias=False),

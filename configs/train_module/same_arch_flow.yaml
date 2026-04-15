@@ -1,0 +1,18 @@
+_target_: MyModel.modules.SameArchFlowTrainModule
+
+state_key: ${data.state_variables.0}
+stats_path: ${data.stats_path}
+level_var_indices: ${network.level_variable_indices}
+surface_var_indices: ${network.surface_variable_indices}
+level_count: ${network.level_count}
+surface_level_index: 0
+
+lr: 3.0e-4
+min_lr: 1.0e-7
+warmup_steps: 50000
+warmup_init_lr: 1.0e-6
+total_steps: 300000
+weight_decay: 5.0e-2
+loss_pow: 2
+ema_rate: 0.98
+epsilon: 1.0e-8

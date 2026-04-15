@@ -1,16 +1,16 @@
 defaults:
   - hydra: default
-  - data: ???
-  - pre_pipeline: ???
-  - post_pipeline: ???
-  - network: ???
-  - forecast_module: ???
+  - data: null
+  - pre_pipeline: null
+  - post_pipeline: null
+  - network: null
+  - forecast_module: null
   - optional experiments: null
   - _self_
 
 # IO configuration
 io:
-  data_path: '${data.data_path}/test.zarr'  # Path to reference zarr store
+  data_path: '${data.test_path}'  # Path to reference zarr store
   state_variables: ${data.state_variables} # Variables to load and write
   auxiliary_path: ${data.auxiliary_path} # Path to auxiliary zarr store
   auxiliary_variables: ${data.auxiliary_variables} # Auxiliary variable names
@@ -31,6 +31,10 @@ dask:
 # Model checkpoint path
 ckpt_path: "data/models/${exp_name}/best.ckpt" # Path to model checkpoint for forecasting (null to skip loading)
 load_ema: false  # Load EMA network weights from training checkpoint
+
+# Optional path to a training run directory. If set, forecast startup will
+# read hydra/config.yaml from that run and reuse its data/network/module config.
+training_run_dir: null
 
 # Forecast initialization and lead time configuration
 init_start: ???  # Forecast initialization start date

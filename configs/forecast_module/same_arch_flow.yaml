@@ -1,0 +1,10 @@
+_target_: MyModel.modules.SameArchFlowForecastModule
+
+state_key: ${data.state_variables.0}
+stats_path: ${data.stats_path}
+level_var_indices: ${network.level_variable_indices}
+surface_var_indices: ${network.surface_variable_indices}
+level_count: ${network.level_count}
+surface_level_index: 0
+integration_steps: 25
+epsilon: 1.0e-8

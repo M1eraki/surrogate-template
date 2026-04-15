@@ -31,6 +31,9 @@ from MyModel.forecast.checkpoint import (
 from MyModel.forecast.config import (
     generate_forecast_configs,
 )
+from MyModel.forecast.training_config import (
+    resolve_forecast_config,
+)
 from MyModel.forecast.environment import (
     setup_environment,
     initialize_client,
@@ -256,6 +259,7 @@ def _launch_forecast(cfg: DictConfig) -> None:
         ``trainer.accelerator``, ``trainer.devices``,
         ``trainer.precision``, and ``trainer.strategy``.
     '''
+    cfg = resolve_forecast_config(cfg)
     forecast_configs, n_dp_workers = (
         _run_global_phase(cfg)
     )

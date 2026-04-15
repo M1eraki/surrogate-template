@@ -32,6 +32,7 @@ except ImportError:
 main_logger = logging.getLogger(__name__)
 
 __all__ = [
+    "MixedPrecisionRMSNorm",
     "Transformer"
 ]
 
@@ -91,6 +92,48 @@ def get_spherical_features(max_l: int = 7) -> torch.Tensor:
     features_norm = np.sqrt((features**2).mean(axis=0, keepdims=True))
     features = features / features_norm
     return torch.tensor(features, dtype=torch.float32)
+
+
+class MixedPrecisionRMSNorm(torch.nn.Module):
+    r'''RMSNorm that casts affine weights to the input dtype at runtime.
+
+    Under Lightning ``bf16-mixed`` training, activations are often autocast
+    to ``bfloat16`` while module parameters remain in ``float32``. PyTorch's
+    fused RMSNorm path warns and falls back when these dtypes differ. This
+    wrapper keeps checkpoint-compatible ``weight`` parameters, but matches the
+    affine dtype to the current input tensor before calling ``F.rms_norm``.
+    '''
+
+    def __init__(
+            self,
+            normalized_shape: int | Tuple[int, ...],
+            eps: float | None = None,
+    ) -> None:
+        super().__init__()
+        if isinstance(normalized_shape, int):
+            normalized_shape = (normalized_shape,)
+        else:
+            normalized_shape = tuple(normalized_shape)
+        self.normalized_shape = normalized_shape
+        self.eps = eps
+        self.weight = torch.nn.Parameter(
+            torch.ones(self.normalized_shape, dtype=torch.float32)
+        )
+
+    def forward(
+            self,
+            in_tensor: torch.Tensor,
+    ) -> torch.Tensor:
+        weight = self.weight.to(
+            device=in_tensor.device,
+            dtype=in_tensor.dtype,
+        )
+        return F.rms_norm(
+            in_tensor,
+            self.normalized_shape,
+            weight,
+            self.eps,
+        )
 
 
 class SphericalRopeLayer(torch.nn.Module):
@@ -274,8 +317,8 @@ class SelfAttentionLayer(torch.nn.Module):
             self.n_features_head * n_heads * 3,
             bias=False
         )
-        self.q_norm = torch.nn.RMSNorm(self.n_features_head)
-        self.k_norm = torch.nn.RMSNorm(self.n_features_head)
+        self.q_norm = MixedPrecisionRMSNorm(self.n_features_head)
+        self.k_norm = MixedPrecisionRMSNorm(self.n_features_head)
         self.rope_layer = SphericalRopeLayer(
             n_features=n_features,
             n_heads=n_heads,
@@ -354,14 +397,14 @@ class TransformerBlock(torch.nn.Module):
         self.gate_layer = torch.nn.Linear(
             n_embedding, n_features*2, bias=True
         )
-        self.attn_norm = torch.nn.RMSNorm(n_features)
+        self.attn_norm = MixedPrecisionRMSNorm(n_features)
         self.attn = SelfAttentionLayer(
             n_features=n_features,
             n_heads=n_heads,
             rope_max_l=rope_max_l,
             rope_alpha=rope_alpha
         )
-        self.ffn_norm = torch.nn.RMSNorm(n_features)
+        self.ffn_norm = MixedPrecisionRMSNorm(n_features)
         self.ffn = MLPLayer(
             n_features=n_features,
             mult=mult
@@ -438,7 +481,7 @@ class Head(torch.nn.Module):
         self.n_output = n_output
 
         self.gate_layer = torch.nn.Linear(n_embedding, n_features, bias=True)
-        self.in_norm = torch.nn.RMSNorm(n_features)
+        self.in_norm = MixedPrecisionRMSNorm(n_features)
         self.out_layer = torch.nn.Linear(
             n_features, n_output*4, bias=False
         )

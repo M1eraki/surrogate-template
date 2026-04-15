@@ -50,18 +50,28 @@ class SameArchTransformer(torch.nn.Module):
             head_hidden_channels: int | None = None,
     ) -> None:
         super().__init__()
+        self.level_variable_indices = tuple(level_variable_indices)
+        self.surface_variable_indices = tuple(surface_variable_indices)
+        self.level_count = int(level_count)
         if n_input is None:
             n_input = (
-                len(tuple(level_variable_indices))
-                * int(level_count)
-                + len(tuple(surface_variable_indices))
+                len(self.level_variable_indices)
+                * self.level_count
+                + len(self.surface_variable_indices)
             )
         if n_output is None:
             n_output = n_input
+        self.n_input = int(n_input)
+        self.n_output = int(n_output)
+        self.n_blocks = int(n_blocks)
+        self.n_features = int(n_features)
+        self.n_heads = int(n_heads)
+        self.use_time = bool(use_time)
+        self.n_embedding = int(n_embedding)
 
         self.model = get_net(
-            n_input=n_input,
-            n_output=n_output,
+            n_input=self.n_input,
+            n_output=self.n_output,
             n_blocks=n_blocks,
             n_features=n_features,
             n_heads=n_heads,
@@ -79,6 +89,10 @@ class SameArchTransformer(torch.nn.Module):
     def forward(
             self,
             in_tensor: torch.Tensor,
+            pseudo_time: torch.Tensor | None = None,
     ) -> torch.Tensor:
         r'''Forward to the wrapped vendored transformer.'''
-        return self.model(in_tensor)
+        return self.model(
+            in_tensor,
+            pseudo_time=pseudo_time,
+        )
