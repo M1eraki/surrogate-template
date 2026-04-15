@@ -24,6 +24,9 @@ main_logger = logging.getLogger(__name__)
 __all__ = ["SameArchTransformer"]
 
 
+_load_same_arch_factory = lambda: get_net
+
+
 class SameArchTransformer(torch.nn.Module):
     r'''Instantiate the vendored same-arch transformer with Conv+PixelShuffle decoder head.'''
 
@@ -68,8 +71,9 @@ class SameArchTransformer(torch.nn.Module):
         self.n_heads = int(n_heads)
         self.use_time = bool(use_time)
         self.n_embedding = int(n_embedding)
+        factory = _load_same_arch_factory()
 
-        self.model = get_net(
+        self.model = factory(
             n_input=self.n_input,
             n_output=self.n_output,
             n_blocks=n_blocks,

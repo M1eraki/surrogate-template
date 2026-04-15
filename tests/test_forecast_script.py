@@ -807,6 +807,9 @@ class TestMainForecastLaunch:
             "forecast._run_global_phase",
             return_value=(mock_configs, 1),
         ), patch(
+            "forecast.resolve_forecast_config",
+            return_value=cfg,
+        ), patch(
             "lightning.fabric.Fabric",
             return_value=mock_fabric,
         ) as mock_cls:
