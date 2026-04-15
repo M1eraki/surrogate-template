@@ -63,10 +63,20 @@ def _load_stats(
             stats_path,
             map_location="cpu",
         )
-    return {
-        key: torch.as_tensor(value, dtype=torch.float32)
-        for key, value in stats.items()
-    }
+    numeric_stats: Dict[str, torch.Tensor] = {}
+    for key, value in stats.items():
+        try:
+            numeric_stats[key] = torch.as_tensor(
+                value, dtype=torch.float32,
+            )
+        except (TypeError, ValueError, RuntimeError):
+            main_logger.debug(
+                "Skipping non-numeric stats entry '%s' "
+                "from %s.",
+                key,
+                stats_path,
+            )
+    return numeric_stats
 
 
 def _resolve_tensor(

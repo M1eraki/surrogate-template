@@ -5,19 +5,17 @@
 #
 #    Copyright (C) 2026  Anonymous
 
-r'''Thin wrapper around the existing same-arch transformer network.'''
+r'''Thin wrapper around the vendored same-arch transformer with Conv+PixelShuffle head.'''
 
 # System modules
-from functools import lru_cache
-import importlib.util
 import logging
-from pathlib import Path
-from typing import Callable, Sequence
+from typing import Sequence
 
 # External modules
 import torch
 
 # Internal modules
+from .transformer_conv_pixelshuffle import get_net
 
 
 main_logger = logging.getLogger(__name__)
@@ -26,42 +24,8 @@ main_logger = logging.getLogger(__name__)
 __all__ = ["SameArchTransformer"]
 
 
-@lru_cache(maxsize=1)
-def _load_same_arch_factory() -> Callable[..., torch.nn.Module]:
-    r'''Load the external ``get_net`` factory once per process.'''
-    repo_root = Path(__file__).resolve().parents[3]
-    module_path = (
-        repo_root
-        / "Transformer"
-        / "training_more_level"
-        / "transformer.py"
-    )
-    if not module_path.exists():
-        raise FileNotFoundError(
-            "Could not find same-arch transformer source at "
-            f"{module_path}."
-        )
-
-    spec = importlib.util.spec_from_file_location(
-        "same_arch_external_transformer",
-        module_path,
-    )
-    if spec is None or spec.loader is None:
-        raise ImportError(
-            f"Could not load module spec for {module_path}."
-        )
-
-    module = importlib.util.module_from_spec(spec)
-    spec.loader.exec_module(module)
-    if not hasattr(module, "get_net"):
-        raise AttributeError(
-            f"{module_path} does not expose get_net."
-        )
-    return module.get_net
-
-
 class SameArchTransformer(torch.nn.Module):
-    r'''Instantiate the existing same-arch transformer in-template.'''
+    r'''Instantiate the vendored same-arch transformer with Conv+PixelShuffle decoder head.'''
 
     def __init__(
             self,
@@ -83,6 +47,7 @@ class SameArchTransformer(torch.nn.Module):
             use_time: bool = False,
             n_embedding: int = 256,
             wave_length: float = 0.1,
+            head_hidden_channels: int | None = None,
     ) -> None:
         super().__init__()
         if n_input is None:
@@ -94,8 +59,7 @@ class SameArchTransformer(torch.nn.Module):
         if n_output is None:
             n_output = n_input
 
-        factory = _load_same_arch_factory()
-        self.model = factory(
+        self.model = get_net(
             n_input=n_input,
             n_output=n_output,
             n_blocks=n_blocks,
@@ -107,6 +71,7 @@ class SameArchTransformer(torch.nn.Module):
             use_time=use_time,
             n_embedding=n_embedding,
             wave_length=wave_length,
+            head_hidden_channels=head_hidden_channels,
             device=torch.device("cpu"),
             dtype=torch.float32,
         )
@@ -115,5 +80,5 @@ class SameArchTransformer(torch.nn.Module):
             self,
             in_tensor: torch.Tensor,
     ) -> torch.Tensor:
-        r'''Forward to the wrapped external transformer.'''
+        r'''Forward to the wrapped vendored transformer.'''
         return self.model(in_tensor)

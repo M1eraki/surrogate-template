@@ -1,0 +1,4 @@
+[2026-04-02 16:59:22,119][__main__][INFO] - Instantiating datamodule <MyModel.data.TrainDataModule>
+[2026-04-02 16:59:23,540][MyModel.data.dataset][INFO] - No auxiliary data will be included in the samples.
+[2026-04-02 16:59:23,580][MyModel.data.dataset][INFO] - No auxiliary data will be included in the samples.
+[2026-04-02 16:59:23,580][__main__][INFO] - Instantiating model <MyModel.modules.SameArchTrainModule>

@@ -1,3 +1,4 @@
+# @package _global_
 defaults:
   - override /data: same_arch
   - override /pre_pipeline: same_arch

@@ -5,6 +5,7 @@ defaults:
   - post_pipeline: ???
   - network: ???
   - forecast_module: ???
+  - optional experiments: null
   - _self_
 
 # IO configuration

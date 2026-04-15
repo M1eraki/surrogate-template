@@ -39,6 +39,10 @@ class TrainDataModule(pl.LightningDataModule):
             state_variables: Iterable[str],
             train_path: Optional[str] = None,
             val_path: Optional[str] = None,
+            test_path: Optional[str] = None,
+            stats_path: Optional[str] = None,
+            time_units: Optional[str] = None,
+            time_calendar: Optional[str] = None,
             forcing_variables: Optional[Iterable[str]] = None,
             auxiliary_path: Optional[str] = None,
             auxiliary_variables: Optional[Iterable[str]] = None,
@@ -66,6 +70,19 @@ class TrainDataModule(pl.LightningDataModule):
         val_path : str, optional, default None
             Explicit path to the validation zarr store. Overrides
             ``data_path/val.zarr`` when provided.
+        test_path : str, optional, default None
+            Optional path to a test zarr store. Stored on the
+            datamodule for compatibility with shared train/forecast
+            data configs.
+        stats_path : str, optional, default None
+            Optional path to statistics used by pipelines or modules.
+            Stored for compatibility with shared data configs.
+        time_units : str, optional, default None
+            Optional CF-style time units metadata stored for shared
+            train/forecast data configs.
+        time_calendar : str, optional, default None
+            Optional CF calendar metadata stored for shared
+            train/forecast data configs.
         forcing_variables : Iterable[str], optional, default None
             List of forcing variable names to include in the samples. If None,
             no forcing variables are included.
@@ -95,6 +112,10 @@ class TrainDataModule(pl.LightningDataModule):
         self.data_path = data_path
         self.train_path = train_path
         self.val_path = val_path
+        self.test_path = test_path
+        self.stats_path = stats_path
+        self.time_units = time_units
+        self.time_calendar = time_calendar
         self.state_variables = state_variables
         self.forcing_variables = forcing_variables
         self.auxiliary_path = auxiliary_path
@@ -169,7 +190,7 @@ class TrainDataModule(pl.LightningDataModule):
             pin_memory=self.pin_memory and torch.cuda.is_available(),
             num_workers=self.n_workers,
             persistent_workers=self.n_workers > 0,
-            drop_last=True,
+            drop_last=False,
         )
 
     def val_dataloader(self) -> DataLoader:
