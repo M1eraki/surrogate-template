@@ -1,23 +1,23 @@
-#!/bin/env python
+#!/usr/bin/env python
 # -*- coding: utf-8 -*-
 #
 # @author: Anonymous, anonymous@example.com
 #
 #    Copyright (C) 2026  Anonymous
 
+r'''Zarr-backed PyTorch dataset for training surrogate models.'''
+
 # System modules
 import logging
-from typing import Dict, Iterable, Optional, List
+from typing import Dict, Iterable, List, Optional, Tuple, Union
 
 # External modules
+import numpy as np
+import tensorstore as ts
+import xarray as xr
 from torch.utils.data import Dataset
 
-import numpy as np
-import xarray as xr
-import zarr
-
 # Internal modules
-
 
 main_logger = logging.getLogger(__name__)
 
@@ -29,11 +29,31 @@ __all__ = [
 
 class TrainDataset(Dataset):
     r'''
-    Dataset class for training using zarr datasets. Samples include both input
-    and output time steps for state and forcing variables. The auxiliary data
-    (e.g. mesh or land-sea mask) can be loaded from an auxiliary netCDF dataset
-    and added to the batch.
+    Dataset class for training using zarr datasets.
+
+    Samples include both input and output time steps for state and
+    forcing variables. The auxiliary data (e.g. mesh or land-sea
+    mask) can be loaded from an auxiliary netCDF dataset and added
+    to the batch.
+
+    Attributes
+    ----------
+    n_times : int
+        Length of the ``time`` dimension in the zarr dataset.
+    time_array : np.ndarray
+        Raw (CF-encoded) time values, cast to ``float32``.
+    n_ensemble : int
+        Number of ensemble members. ``1`` when no ensemble
+        dimension is present in the dataset.
+    use_ensemble : bool
+        ``True`` when an ``ensemble`` dimension was detected.
     '''
+
+    n_times: int
+    time_array: np.ndarray
+    n_ensemble: int
+    use_ensemble: bool
+
     def __init__(
             self,
             data_path: str,
@@ -43,6 +63,7 @@ class TrainDataset(Dataset):
             auxiliary_variables: Optional[Iterable[str]] = None,
             n_steps: int = 2,
             n_step_size: int = 1,
+            threads_limit: Union[str, int] = "shared"
     ) -> None:
         r'''
         Initialize the TrainDataset.
@@ -76,12 +97,8 @@ class TrainDataset(Dataset):
             found in the auxiliary dataset, or if an auxiliary dataset's
             ensemble size does not match the main dataset's ensemble size.
         '''
-        self._dataset: zarr.Group
-        self._auxiliary_dataset: Optional[xr.Dataset] = None
-
-        self.n_times: int
-        self.n_ensemble: int = 1
-        self.use_ensemble: bool = False
+        self._datasets: Optional[Dict[str, ts.TensorStore]] = None
+        self._auxiliary_arrays: Dict[str, np.ndarray] = {}
 
         self.data_path = data_path
         self.state_variables = list(state_variables)
@@ -100,100 +117,190 @@ class TrainDataset(Dataset):
         self.n_step_size = n_step_size
         self._step_shift = (self.n_steps - 1) * self.n_step_size
 
-        self._load_dataset()
+        self.threads_limit = threads_limit
+
+        self._check_metadata()
         self._load_auxiliary_dataset()
 
-    def _load_dataset(self) -> None:
+    @property
+    def datasets(self) -> Dict[str, ts.TensorStore]:
         r'''
-        Open zarr metadata, infer dimensions and validate requested
-        variables, then open the dataset group for reading.
+        Lazily-loaded tensorstore datasets, keyed by variable name.
+
+        The underlying tensorstore arrays are opened on first
+        access so that DataLoader worker processes each open
+        their own handles after forking, avoiding shared-state
+        issues with zarr.
+
+        Returns
+        -------
+        Dict[str, ts.TensorStore]
+            Mapping from variable name to the opened tensorstore
+            array.
+        '''
+        if self._datasets is None:
+            self._datasets = self._setup_datasets()
+        return self._datasets
+
+    def _setup_datasets(self) -> Dict[str, ts.TensorStore]:
+        r'''
+        Load the tensorstore datasets per variable.
+
+        Opens one tensorstore array per variable (state, forcing
+        and ``time``) under ``data_path``, sharing a single
+        :class:`tensorstore.Context` so concurrency limits are
+        pooled across variables. Opens are dispatched together
+        and resolved at the end to amortise metadata reads.
+
+        Called on each worker process after forking, for more
+        efficient memory usage and to avoid issues with
+        multiprocessing and zarr datasets.
+
+        Returns
+        -------
+        Dict[str, Any]
+            Mapping from variable name to the opened tensorstore
+            array.
+        '''
+        context = ts.Context({
+            'file_io_concurrency': {'limit': self.threads_limit},
+            'data_copy_concurrency': {'limit': self.threads_limit},
+        })
+        futures = {
+            name: ts.open(
+                {
+                    'driver': 'zarr',
+                    'metadata_key': '.zarray',
+                    'kvstore': {
+                        'driver': 'file',
+                        'path': f'{self.data_path}/{name}',
+                    },
+                },
+                context=context,
+            )
+            for name in self.variables
+        }
+        return {
+            name: future.result()
+            for name, future in futures.items()
+        }
+
+    def _check_metadata(self) -> None:
+        r'''
+        Populate metadata attributes from the zarr dataset.
+
+        Uses xarray for lightweight metadata inspection and
+        assigns ``n_times``, ``time_array``, ``n_ensemble``,
+        and ``use_ensemble`` on ``self``. Also validates that
+        every requested variable exists with the expected
+        leading dimensions.
 
         Raises
         ------
+        KeyError
+            If the ``time`` dimension or any requested variable
+            is missing from the dataset.
         ValueError
-            If required variables are missing or if inferred dimensions are
-            inconsistent (for example, if the dataset is too short).
+            If the dataset is too short for the configured
+            ``n_steps`` / ``n_step_size`` or if a variable has
+            unexpected leading dimensions.
         '''
-        with xr.open_zarr(
-            self.data_path, consolidated=True,
-            decode_times=False, decode_cf=False, decode_coords=False,
-        ) as meta_dataset:
-            self._infer_dataset_dimensions(meta_dataset)
+        with xr.open_zarr(self.data_path) as ds:
+            self.n_times, self.time_array = self._infer_time_len(ds)
+            self.n_ensemble, self.use_ensemble = self._infer_ensemble(ds)
             self._check_variables_in_dataset(
-                meta_dataset,
+                ds,
                 self.variables,
-                dimensions=(
-                    ["time", "ensemble"] if self.use_ensemble else ["time"]
-                ),
+                ["time", "ensemble"] if self.use_ensemble
+                else ["time"]
             )
-        self._dataset: zarr.Group = zarr.open_group(self.data_path, mode='r')
 
-    def _infer_dataset_dimensions(self, dataset: xr.Dataset) -> None:
+    def _infer_time_len(
+            self, ds: xr.Dataset,
+    ) -> Tuple[int, np.ndarray]:
         r'''
-        Infer and store dataset-level dimensions used by the dataset.
+        Infer the time-axis length and extract raw time values.
 
         Parameters
         ----------
-        dataset : xr.Dataset
-            xarray Dataset opened for metadata inspection.
+        ds : xr.Dataset
+            Open xarray view onto the zarr dataset.
+
+        Returns
+        -------
+        Tuple[int, np.ndarray]
+            Length of the ``time`` dimension and the raw time
+            values cast to ``float32``.
 
         Raises
         ------
+        KeyError
+            If the dataset has no ``time`` dimension.
         ValueError
-            If the dataset contains fewer time steps than required to
-            construct a sample given ``n_steps`` and ``n_step_size``.
+            If the dataset has fewer time steps than required to
+            construct a single sample.
         '''
-        self.n_times = int(dataset["time"].shape[0])
-        if self.n_times < self._step_shift + 1:
+        try:
+            n_times = len(ds["time"])
+        except KeyError:
+            raise KeyError(
+                "Necessary time dimension is not included in dataset"
+            )
+        if n_times < self._step_shift + 1:
             raise ValueError(
-                f"Dataset has only {self.n_times} time steps, but "
+                f"Dataset has only {n_times} time steps, but "
                 f"n_steps={self.n_steps} and "
                 f"n_step_size={self.n_step_size} require at least "
                 f"{self._step_shift + 1} steps to construct a sample"
             )
-        if "ensemble" in dataset.dims:
-            self.use_ensemble = True
-            self.n_ensemble = int(dataset["ensemble"].shape[0])
+        time_array = np.asarray(ds["time"].values, dtype=np.float32)
+        main_logger.debug(
+            "Inferred time dimension of length %d", n_times,
+        )
+        return n_times, time_array
+
+    def _infer_ensemble(
+            self, ds: xr.Dataset,
+    ) -> Tuple[int, bool]:
+        r'''
+        Detect an optional ``ensemble`` dimension.
+
+        Parameters
+        ----------
+        ds : xr.Dataset
+            Open xarray view onto the zarr dataset.
+
+        Returns
+        -------
+        Tuple[int, bool]
+            Number of ensemble members and a flag indicating
+            whether the ensemble dimension was present. Returns
+            ``(1, False)`` when absent.
+        '''
+        if "ensemble" in ds.dims:
+            n_ensemble = len(ds["ensemble"])
+            main_logger.debug(
+                "Inferred ensemble dimension of length %d", n_ensemble,
+            )
+            return n_ensemble, True
+        main_logger.debug("Deactivated ensemble dimension")
+        return 1, False
 
     def _load_auxiliary_dataset(self) -> None:
         r'''
         Load auxiliary/static variables from a netCDF dataset if provided.
 
         The auxiliary dataset is subset to ``auxiliary_variables`` and loaded
-        into memory. If the auxiliary dataset contains an ``ensemble``
-        dimension, its size is validated against the main dataset's ensemble
-        size when ensembles are in use.
-
-        Raises
-        ------
-        ValueError
-            If the auxiliary dataset's ensemble size does not match the main
-            dataset's ensemble size, or if required auxiliary variables are
-            missing.
+        into memory.
         '''
         if self.auxiliary_path is not None and self.auxiliary_variables:
-            auxiliary_dataset: xr.Dataset = xr.open_dataset(
-                self.auxiliary_path, engine="netcdf4"
-            )
-            if "ensemble" in auxiliary_dataset.dims and self.use_ensemble:
-                n_aux_ens = len(auxiliary_dataset["ensemble"])
-                if n_aux_ens != self.n_ensemble:
-                    raise ValueError(
-                        f"Auxiliary dataset has ensemble size {n_aux_ens}, "
-                        f"but expected {self.n_ensemble} from the dataset"
+            with xr.open_dataset(self.auxiliary_path, engine="netcdf4") as ds:
+                self._auxiliary_arrays = {
+                    var_name: np.asarray(
+                        ds[var_name].values, dtype=np.float32
                     )
-            self._check_variables_in_dataset(
-                auxiliary_dataset,
-                self.auxiliary_variables,
-                dimensions=(
-                    ["ensemble"] if "ensemble" in auxiliary_dataset.dims
-                    else []
-                ),
-            )
-            self._auxiliary_dataset = (
-                auxiliary_dataset[self.auxiliary_variables]
-            )
-            self._auxiliary_dataset.load()
+                    for var_name in self.auxiliary_variables
+                }
         elif self.auxiliary_path is not None:
             main_logger.warning(
                 "Auxiliary path provided but no auxiliary variables "
@@ -213,39 +320,47 @@ class TrainDataset(Dataset):
 
     def _check_variables_in_dataset(
             self,
-            dataset: xr.Dataset,
-            variables: List[str],
-            dimensions: List[str]
+            ds: xr.Dataset,
+            var_names: List[str],
+            dimensions: List[str],
     ) -> None:
         r'''
-        Verify that the given variables exist in ``dataset`` and that their
-        leading dimensions match ``dimensions``.
+        Verify that every variable exists with the expected leading dims.
 
         Parameters
         ----------
-        dataset : xr.Dataset
-            Dataset to check for the presence of variables.
-        variables : List[str]
-            Variable names to verify.
+        ds : xr.Dataset
+            Open xarray view onto the zarr dataset.
+        var_names : List[str]
+            Names of variables that must be present.
         dimensions : List[str]
-            Expected leading dimensions for each variable 
-            (e.g. ["time", "ensemble"]).
+            Expected leading dimension names, in order.
 
         Raises
         ------
+        KeyError
+            If any variable is missing from the dataset.
         ValueError
-            If a variable is missing or if its leading dimensions do not match
-            the expected ones.
+            If any variable's leading dimensions do not match
+            ``dimensions``.
         '''
-        for var in variables:
-            if var not in dataset:
-                raise ValueError(f"Variable '{var}' not found in dataset")
-            var_dims = dataset[var].dims
-            if var_dims[:len(dimensions)] != tuple(dimensions):
-                raise ValueError(
-                    f"Variable '{var}' has dimensions {var_dims}, but "
-                    f"expected leading dimensions {dimensions}"
+        n_dims = len(dimensions)
+        for var_name in var_names:
+            try:
+                var_dims = ds[var_name].dims
+            except KeyError:
+                raise KeyError(
+                    f"Variable {var_name:s} is missing in the dataset."
                 )
+            if not list(var_dims[:n_dims]) == dimensions:
+                raise ValueError(
+                    f"The leading dimensions are not correct for "
+                    f"{var_name:s}. Expected: {dimensions}, "
+                    f"got {var_dims[:n_dims]}"
+                )
+        main_logger.debug(
+            "All variables are included and have correct leading dimensions."
+        )
 
     @property
     def variables(self) -> List[str]:
@@ -277,7 +392,7 @@ class TrainDataset(Dataset):
     def _get_var(
             self,
             var_name: str,
-            time_idx: int,
+            time_slices: slice,
             ens_idx: int = 0,
     ) -> np.ndarray:
         r'''
@@ -287,8 +402,8 @@ class TrainDataset(Dataset):
         ----------
         var_name : str
             Name of the variable to retrieve.
-        time_idx : int
-            Starting time index for the samples.
+        time_slices : slice
+            Time indices to slice from the dataset.
         ens_idx : int, optional
             Index of the ensemble member to retrieve (default is 0).
             Slicing by ensemble is only applied when an ensemble dimension was
@@ -299,20 +414,19 @@ class TrainDataset(Dataset):
         np.ndarray
             Retrieved variable samples with shape ``(n_steps, *spatial_dims)``.
         '''
-        time_indices = slice(
-            time_idx,
-            time_idx + self.n_steps * self.n_step_size,
-            self.n_step_size,
-        )
-        var_data: zarr.Array = self._dataset[var_name]
+        var_data = self.datasets[var_name]
         if self.use_ensemble:
-            return var_data[time_indices, ens_idx, ...]
+            var_data = var_data[time_slices, ens_idx]
         else:
-            return var_data[time_indices, ...]
+            var_data = var_data[time_slices]
+        var_data = var_data.read().result()
+        var_data = np.asarray(var_data, dtype=np.float32)
+        var_data = np.nan_to_num(var_data, nan=0.0)
+        return var_data
 
     def _get_data_sample(
             self,
-            time_idx: int,
+            time_slices: slice,
             ens_idx: int = 0,
     ) -> Dict[str, np.ndarray]:
         r'''
@@ -321,8 +435,8 @@ class TrainDataset(Dataset):
 
         Parameters
         ----------
-        time_idx : int
-            Starting time index for the sample.
+        time_slices : slice
+            Time indices to slice from the datasets.
         ens_idx : int, optional
             Ensemble member index to retrieve (default is 0).
 
@@ -331,54 +445,11 @@ class TrainDataset(Dataset):
         Dict[str, np.ndarray]
             Mapping from variable name to ndarray shaped ``(n_steps, ...)``.
         '''
-        sample = {}
-        for var in self.variables:
-            sample[var] = self._get_var(
-                var, time_idx, ens_idx=ens_idx,
-            )
+        sample = {
+            var_name: self._get_var(var_name, time_slices, ens_idx)
+            for var_name in self.variables
+        }
         return sample
-
-    def _get_auxiliary_sample(self, ens_idx: int = 0) -> Dict[str, np.ndarray]:
-        r'''
-        Retrieve auxiliary/static variables for a given ensemble member.
-
-        Parameters
-        ----------
-        ens_idx : int, optional
-            Ensemble member index to retrieve (default is 0).
-
-        Returns
-        -------
-        Dict[str, np.ndarray]
-            Mapping from auxiliary variable name to ndarray. Returns an empty
-            dictionary if no auxiliary dataset or variables are configured.
-        '''
-        sample = {}
-        if self._auxiliary_dataset is None or not self.auxiliary_variables:
-            return sample
-        for var in self.auxiliary_variables:
-            var_data = self._auxiliary_dataset[var]
-            if self.use_ensemble and "ensemble" in var_data.dims:
-                sample[var] = var_data[ens_idx].values
-            else:
-                sample[var] = var_data.values
-        return sample
-
-    def _get_time_value(self, time_idx: int) -> np.ndarray:
-        r'''
-        Retrieve the raw (CF-encoded) time value at a given time index.
-
-        Parameters
-        ----------
-        time_idx : int
-            Time index to retrieve the time value for.
-
-        Returns
-        -------
-        np.ndarray
-            Raw time value at the specified time index.
-        '''
-        return self._dataset["time"][time_idx + self._step_shift]
 
     def __getitem__(
             self, idx: int
@@ -387,7 +458,7 @@ class TrainDataset(Dataset):
         Retrieve a sample consisting of state and forcing variables.
 
         The returned dictionary also contains a ``"time"`` key with the
-        raw (CF-encoded) time value at the last input time step.
+        raw (CF-encoded) time value, sliced across all included time steps.
 
         When an ensemble dimension is present, ``idx`` is decomposed as:
         ``time_idx = idx // n_ensemble`` and
@@ -403,10 +474,17 @@ class TrainDataset(Dataset):
         Dict[str, np.ndarray]
             Dictionary with one entry per variable plus ``"time"``.
         '''
+        # Determine selected time and ensemble member
         time_idx = idx // self.n_ensemble
+        time_slice = slice(
+            time_idx,
+            time_idx + self.n_steps * self.n_step_size,
+            self.n_step_size,
+        )
         ens_idx = idx % self.n_ensemble
 
-        sample = self._get_data_sample(time_idx, ens_idx)
-        sample["time"] = self._get_time_value(time_idx)
-        sample.update(self._get_auxiliary_sample(ens_idx))
+        # Load sample for selected time and ensemble member
+        sample = self._get_data_sample(time_slice, ens_idx)
+        sample.update(self._auxiliary_arrays)
+        sample["time"] = self.time_array[time_slice]
         return sample
