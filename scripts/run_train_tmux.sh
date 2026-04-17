@@ -17,6 +17,7 @@ CMD_FILE="${LOG_ROOT}/${RUN_NAME}.cmd"
 PID_FILE="${LOG_ROOT}/${RUN_NAME}.tmux_session"
 LAUNCHER_FILE="${LOG_ROOT}/${RUN_NAME}.launcher.sh"
 CMD_STRING="${PYTHON_BIN} -m scripts.train hydra.job.chdir=false"
+HAS_PROGRESS_OVERRIDE=0
 
 mkdir -p "${LOG_ROOT}"
 
@@ -37,8 +38,21 @@ if tmux has-session -t "${SESSION_NAME}" 2>/dev/null; then
 fi
 
 for arg in "$@"; do
+    if [[ "${arg}" == trainer.enable_progress_bar=* ]]; then
+        HAS_PROGRESS_OVERRIDE=1
+    fi
+    if [[ "${arg}" == +trainer.enable_progress_bar=* ]]; then
+        HAS_PROGRESS_OVERRIDE=1
+    fi
+    if [[ "${arg}" == callbacks.tqdm_pbar.refresh_rate=* ]]; then
+        HAS_PROGRESS_OVERRIDE=1
+    fi
     CMD_STRING+=" $(printf '%q' "${arg}")"
 done
+
+if [[ "${HAS_PROGRESS_OVERRIDE}" -eq 0 ]]; then
+    CMD_STRING+=" callbacks.tqdm_pbar.refresh_rate=0"
+fi
 
 printf '%s\n' "cd \"${REPO_DIR}\"" > "${CMD_FILE}"
 printf '%s\n' "source \"${CONDA_SH}\"" >> "${CMD_FILE}"
