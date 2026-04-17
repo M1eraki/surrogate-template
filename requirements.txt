@@ -15,6 +15,7 @@ pandas
 xarray
 netcdf4
 zarr<3
+tensorstore
 einops
 scipy
 tqdm
