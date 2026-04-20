@@ -13,15 +13,13 @@ region-based indexing without any xarray in the write path.
 
 # System modules
 import logging
-from typing import Dict, Iterable, List, Tuple
+from typing import Dict, Iterable, Tuple
 
 # External modules
-import dask
 import zarr
 import xarray as xr
 import pandas as pd
 import numpy as np
-from dask.delayed import Delayed
 from numpy.typing import ArrayLike
 
 # Internal modules
@@ -159,8 +157,8 @@ class OutputWriter(object):
             ens_idx: int,
             lead_start: int,
             lead_end: int,
-    ) -> List[Delayed]:
-        r'''Build delayed writes for one batch element.
+    ) -> None:
+        r'''Write one batch element directly to zarr.
 
         Parameters
         ----------
@@ -177,13 +175,7 @@ class OutputWriter(object):
         lead_end : int
             End index for lead time slice.
 
-        Returns
-        -------
-        list of Delayed
-            One delayed write per variable found in
-            predictions.
         '''
-        delayed_list: List[Delayed] = []
         for var in self.state_variables:
             if var not in predictions:
                 continue
@@ -196,11 +188,9 @@ class OutputWriter(object):
                 *(slice(None),) * n_spatial,
             )
             zarr_array = self._store[var]
-            delayed = dask.delayed(_zarr_region_write)(
+            _zarr_region_write(
                 zarr_array, data, region,
             )
-            delayed_list.append(delayed)
-        return delayed_list
 
     def write(
             self,
@@ -208,11 +198,8 @@ class OutputWriter(object):
             init_times: pd.DatetimeIndex,
             ens_mems: ArrayLike,
             lead_times: pd.TimedeltaIndex,
-    ) -> List[Delayed]:
-        r'''Write forecast trajectories as lazy writes.
-
-        Returns dask Delayed objects that write directly
-        to zarr arrays when computed.
+    ) -> None:
+        r'''Write forecast trajectories directly to zarr.
 
         Parameters
         ----------
@@ -225,11 +212,6 @@ class OutputWriter(object):
             Ensemble member indices per batch element.
         lead_times : pd.TimedeltaIndex
             Lead times for the forecast trajectory.
-
-        Returns
-        -------
-        list of Delayed
-            Delayed objects for each variable write.
 
         Raises
         ------
@@ -285,11 +267,10 @@ class OutputWriter(object):
         lead_start = int(lead_indices[0])
         lead_end = int(lead_indices[-1]) + 1
 
-        delayed_list: List[Delayed] = []
         batch_size = len(init_times)
 
         for batch_idx in range(batch_size):
-            batch_delayed = self._write_batch_element(
+            self._write_batch_element(
                 predictions,
                 batch_idx,
                 int(init_indices[batch_idx]),
@@ -297,6 +278,3 @@ class OutputWriter(object):
                 lead_start,
                 lead_end,
             )
-            delayed_list.extend(batch_delayed)
-
-        return delayed_list

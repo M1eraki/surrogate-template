@@ -30,7 +30,6 @@ from typing import (
 )
 
 # External modules
-import dask
 import distributed
 import numpy as np
 import pandas as pd
@@ -344,7 +343,6 @@ def run_forecast(
         load_fns, n_prefetch=n_prefetch_init,
     )
 
-    all_delayed: List = []
     progress_configs = tqdm(
         configs,
         total=len(configs),
@@ -355,7 +353,7 @@ def run_forecast(
     for config, (states_ds, aux_ds) in zip(
         progress_configs, prefetch,
     ):
-        batch_delayed = run_batch(
+        run_batch(
             model=model,
             input_reader=input_reader,
             output_writer=output_writer,
@@ -364,10 +362,6 @@ def run_forecast(
             aux_ds=aux_ds,
             n_prefetch_forcing=n_prefetch_forcing,
         )
-        all_delayed.extend(batch_delayed)
-
-    if all_delayed:
-        dask.compute(*all_delayed)
 
 
 def run_batch(
@@ -378,7 +372,7 @@ def run_batch(
         states_ds: xr.Dataset,
         aux_ds: Optional[xr.Dataset] = None,
         n_prefetch_forcing: int = 3,
-) -> List:
+) -> None:
     r'''
     Run a single forecast batch over lead-time chunks.
 
@@ -401,14 +395,10 @@ def run_batch(
         Number of forcing chunks to prefetch. Default
         is 3.
 
-    Returns
-    -------
-    list
-        Delayed write objects for all chunks.
     '''
     chunks = list(config.get_leadtime_iterator())
     if not chunks:
-        return []
+        return
 
     offsets: List[pd.Timedelta] = [pd.Timedelta(0)]
     for chunk in chunks[:-1]:
@@ -430,7 +420,6 @@ def run_batch(
         n_prefetch_forcing,
     )
 
-    write_delayed: List = []
     for chunk, forcings in zip(chunks, forcing_iter):
         if model.n_out_steps <= 0:
             raise ValueError(
@@ -452,15 +441,12 @@ def run_batch(
                         :, :n_requested, ...
                     ]
 
-        delayed = output_writer.write(
+        output_writer.write(
             trajectory,
             config.init_times,
             config.ens_mems,
             chunk,
         )
-        write_delayed.extend(delayed)
-
-    return write_delayed
 
 
 def _build_forcing_prefetch(
