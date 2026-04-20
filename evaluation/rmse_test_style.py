@@ -19,7 +19,7 @@ CLIM_DATA_PATH = DATA_ROOT / "clim_data_same_arch.zarr"
 STATS_PATH = DATA_ROOT / "mean_std_all_timefirst_spatial_avg.pt"
 FORECAST_ROOT = REPO_ROOT / "data/forecasts"
 FORECAST_SOURCES: dict[str, Path] = {
-    "flow_forecast_003_ens10": FORECAST_ROOT / "flow_forecast_003_ens10" / "forecast.zarr",
+    # "flow_forecast_003_ens10": FORECAST_ROOT / "flow_forecast_003_ens10" / "forecast.zarr",
     "det_forecast_001": FORECAST_ROOT / "det_forecast_001" / "forecast.zarr",
 }
 
