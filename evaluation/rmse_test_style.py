@@ -1,5 +1,6 @@
 from __future__ import annotations
 
+import sys
 from pathlib import Path
 
 import numpy as np
@@ -33,6 +34,7 @@ ENSEMBLE_DIM_NAMES = ("ensemble", "member")
 # Performance knobs (do not change metric definition/results)
 FORECAST_INIT_CHUNK = 366
 PRELOAD_SELECTED_ARRAYS = True
+TQDM_MININTERVAL = 5.0 if not sys.stderr.isatty() else 0.1
 
 # Targets are discovered automatically from the packed forecast dataset.
 TARGETS: list[tuple[str, float | None]] | None = None
@@ -75,23 +77,6 @@ def _torch_load(path: str, map_location: str = "cpu"):
         return torch.load(path, map_location=map_location, weights_only=True)
     except TypeError:
         return torch.load(path, map_location=map_location)
-
-
-def optimize_selected_arrays_for_speed(
-    da_truth: xr.DataArray,
-    da_clim: xr.DataArray,
-    da_forecast: xr.DataArray,
-) -> tuple[xr.DataArray, xr.DataArray, xr.DataArray]:
-    if hasattr(da_forecast.data, "chunks") and "init_time" in da_forecast.sizes:
-        init_chunk = int(min(max(1, FORECAST_INIT_CHUNK), da_forecast.sizes["init_time"]))
-        da_forecast = da_forecast.chunk({"init_time": init_chunk, "lead_time": 1})
-
-    if PRELOAD_SELECTED_ARRAYS:
-        da_truth = da_truth.load()
-        da_clim = da_clim.load()
-        da_forecast = da_forecast.load()
-
-    return da_truth, da_clim, da_forecast
 
 
 def get_lat_weights_aligned(lat_coord: xr.DataArray) -> xr.DataArray:
@@ -148,6 +133,15 @@ def select_truth_var(
     var_name: str,
     level_value: float | None,
 ) -> xr.DataArray:
+    da = select_truth_var_block(ds_truth, var_name)
+    if "level" in da.dims:
+        if level_value is None:
+            raise ValueError(f"Variable '{var_name}' requires level_value, got None.")
+        da = da.sel(level=level_value, method="nearest")
+    return da
+
+
+def select_truth_var_block(ds_truth: xr.Dataset, var_name: str) -> xr.DataArray:
     if "truth" not in ds_truth.data_vars:
         raise KeyError("Packed truth variable 'truth' not found in truth dataset.")
 
@@ -161,13 +155,8 @@ def select_truth_var(
     if "var_name" in da.dims:
         da = da.squeeze("var_name", drop=True)
 
-    if "level" in da.dims:
-        if var_name in SURFACE_VARS:
-            da = da.isel(level=0)
-        else:
-            if level_value is None:
-                raise ValueError(f"Variable '{var_name}' requires level_value, got None.")
-            da = da.sel(level=level_value, method="nearest")
+    if "level" in da.dims and var_name in SURFACE_VARS:
+        da = da.isel(level=0, drop=True)
 
     return da
 
@@ -177,6 +166,15 @@ def select_clim_var(
     var_name: str,
     level_value: float | None,
 ) -> xr.DataArray:
+    da = select_clim_var_block(ds_clim, var_name)
+    if "level" in da.dims:
+        if level_value is None:
+            raise ValueError(f"Variable '{var_name}' requires level_value, got None.")
+        da = da.sel(level=level_value, method="nearest")
+    return da
+
+
+def select_clim_var_block(ds_clim: xr.Dataset, var_name: str) -> xr.DataArray:
     if "climatology" not in ds_clim.data_vars:
         raise KeyError("Packed climatology variable 'climatology' not found in climatology dataset.")
 
@@ -188,13 +186,8 @@ def select_clim_var(
     if "var_name" in da.dims:
         da = da.squeeze("var_name", drop=True)
 
-    if "level" in da.dims:
-        if var_name in SURFACE_VARS:
-            da = da.isel(level=0)
-        else:
-            if level_value is None:
-                raise ValueError(f"Variable '{var_name}' requires level_value, got None.")
-            da = da.sel(level=level_value, method="nearest")
+    if "level" in da.dims and var_name in SURFACE_VARS:
+        da = da.isel(level=0, drop=True)
 
     return da
 
@@ -204,6 +197,15 @@ def select_forecast_var(
     var_name: str,
     level_value: float | None,
 ) -> xr.DataArray:
+    da = select_forecast_var_block(ds_forecast, var_name)
+    if "level" in da.dims:
+        if level_value is None:
+            raise ValueError(f"Variable '{var_name}' requires level_value, got None.")
+        da = da.sel(level=level_value, method="nearest")
+    return da
+
+
+def select_forecast_var_block(ds_forecast: xr.Dataset, var_name: str) -> xr.DataArray:
     if "truth" not in ds_forecast.data_vars:
         raise KeyError("Packed forecast variable 'truth' not found in forecast dataset.")
 
@@ -218,13 +220,8 @@ def select_forecast_var(
     if "var_name" in da.dims:
         da = da.squeeze("var_name", drop=True)
 
-    if "level" in da.dims:
-        if var_name in SURFACE_VARS:
-            da = da.isel(level=0)
-        else:
-            if level_value is None:
-                raise ValueError(f"Variable '{var_name}' requires level_value, got None.")
-            da = da.sel(level=level_value, method="nearest")
+    if "level" in da.dims and var_name in SURFACE_VARS:
+        da = da.isel(level=0, drop=True)
 
     return da
 
@@ -266,140 +263,225 @@ def _common_targets_across_sources(
     return sorted(common or set(), key=lambda x: (x[0], -1 if x[1] is None else float(x[1])))
 
 
-def compute_rmse_and_acc(
-    da_truth: xr.DataArray,
-    da_clim: xr.DataArray,
-    da_forecast: xr.DataArray,
-    lat_weights: xr.DataArray,
-) -> tuple[np.float32, np.float32]:
-    lat_name = "latitude" if "latitude" in da_truth.dims else "lat"
-    lon_name = "longitude" if "longitude" in da_truth.dims else "lon"
-    local_lat_weights = xr.DataArray(
-        lat_weights.sel({lat_weights.dims[0]: da_truth[lat_name]}).values,
-        dims=(lat_name,),
-        coords={lat_name: da_truth[lat_name].values},
-    )
-
-    diff = da_forecast - da_truth
-    weighted_mse_per_time = ((diff**2) * local_lat_weights).mean(dim=(lat_name, lon_name), skipna=True)
-    rmse_per_time = np.sqrt(weighted_mse_per_time)
-    rmse = np.float32(rmse_per_time.mean(dim="time", skipna=True).item())
-
-    truth_anom = da_truth - da_clim
-    forecast_anom = da_forecast - da_clim
-    shared_mask = np.isfinite(truth_anom) & np.isfinite(forecast_anom)
-    truth_anom = truth_anom.where(shared_mask)
-    forecast_anom = forecast_anom.where(shared_mask)
-
-    num = ((truth_anom * forecast_anom) * local_lat_weights).mean(dim=(lat_name, lon_name), skipna=True)
-    truth_norm = ((((truth_anom**2) * local_lat_weights).mean(dim=(lat_name, lon_name), skipna=True)) ** 0.5)
-    forecast_norm = ((((forecast_anom**2) * local_lat_weights).mean(dim=(lat_name, lon_name), skipna=True)) ** 0.5)
-    acc_per_time = num / (truth_norm * forecast_norm + 1e-12)
-    acc = np.float32(acc_per_time.mean(dim="time", skipna=True).item())
-    return rmse, acc
+def _lat_lon_dim_names(da: xr.DataArray) -> tuple[str, str]:
+    lat_name = "latitude" if "latitude" in da.dims else "lat"
+    lon_name = "longitude" if "longitude" in da.dims else "lon"
+    return lat_name, lon_name
 
 
-def align_one_lead(
-    da_truth: xr.DataArray,
-    da_clim: xr.DataArray,
-    da_forecast: xr.DataArray,
-    ilead: int,
-) -> tuple[xr.DataArray, xr.DataArray, xr.DataArray]:
-    da_forecast_lead = da_forecast.isel(lead_time=ilead)
-    lead_time_value = pd.to_timedelta(da_forecast["lead_time"].values[ilead])
-    init_times = pd.DatetimeIndex(pd.to_datetime(da_forecast_lead["init_time"].values))
-    valid_times = init_times + lead_time_value
+def _prepare_truth_numpy(da_truth: xr.DataArray) -> np.ndarray:
+    lat_name, lon_name = _lat_lon_dim_names(da_truth)
+    dims = ["time"]
+    if "level" in da_truth.dims:
+        dims.append("level")
+    dims.extend([lat_name, lon_name])
+    da_truth = da_truth.transpose(*dims)
+    if hasattr(da_truth.data, "chunks"):
+        da_truth = da_truth.chunk({dim: -1 for dim in dims})
+    if PRELOAD_SELECTED_ARRAYS:
+        da_truth = da_truth.load()
+    return np.asarray(da_truth.values, dtype=np.float32)
 
-    truth_times = pd.DatetimeIndex(pd.to_datetime(da_truth["time"].values))
-    in_range = (valid_times >= truth_times[0]) & (valid_times <= truth_times[-1])
-    if not np.any(in_range):
-        empty_t = da_truth.isel(time=slice(0, 0))
-        empty_f = da_forecast_lead.isel(init_time=slice(0, 0)).rename(init_time="time")
-        empty_c = empty_t.copy()
-        return empty_f, empty_t, empty_c
 
-    valid_times = valid_times[in_range]
-    forecast_indices = np.nonzero(np.asarray(in_range))[0]
-    truth_indices = truth_times.get_indexer(valid_times)
-    exact = truth_indices >= 0
-    if not np.any(exact):
-        empty_t = da_truth.isel(time=slice(0, 0))
-        empty_f = da_forecast_lead.isel(init_time=slice(0, 0)).rename(init_time="time")
-        empty_c = empty_t.copy()
-        return empty_f, empty_t, empty_c
-
-    valid_times = valid_times[exact]
-    forecast_indices = forecast_indices[exact]
-    truth_indices = truth_indices[exact]
-
-    da_truth_lead = da_truth.isel(time=truth_indices)
-    da_forecast_lead = da_forecast_lead.isel(init_time=forecast_indices).rename(init_time="time")
-    da_forecast_lead = da_forecast_lead.assign_coords(
-        time=da_truth_lead["time"].values,
-        latitude=da_truth_lead["latitude"].values,
-        longitude=da_truth_lead["longitude"].values,
-    )
-
-    time_coord = xr.DataArray(valid_times.values, dims=("time",), coords={"time": da_truth_lead["time"].values})
+def _prepare_clim_numpy(da_clim: xr.DataArray) -> np.ndarray:
+    lat_name, lon_name = _lat_lon_dim_names(da_clim)
     if "dayofyear" in da_clim.dims:
-        indexers = {
-            "dayofyear": xr.DataArray(
-                np.asarray(valid_times.dayofyear, dtype=np.int64),
-                dims=("time",),
-                coords={"time": da_truth_lead["time"].values},
-            )
-        }
+        dims: list[str] = []
         if "hour" in da_clim.dims:
-            indexers["hour"] = xr.DataArray(
-                np.asarray(valid_times.hour, dtype=np.int64),
-                dims=("time",),
-                coords={"time": da_truth_lead["time"].values},
-            )
-        da_clim_lead = da_clim.sel(indexers, method="nearest")
+            dims.append("hour")
+        dims.append("dayofyear")
+        if "level" in da_clim.dims:
+            dims.append("level")
+        dims.extend([lat_name, lon_name])
+        da_clim = da_clim.transpose(*dims)
+        if hasattr(da_clim.data, "chunks"):
+            chunk_map = {dim: -1 for dim in dims}
+            da_clim = da_clim.chunk(chunk_map)
     elif "time" in da_clim.dims:
-        da_clim_lead = da_clim.sel(time=time_coord, method="nearest")
+        dims = ["time"]
+        if "level" in da_clim.dims:
+            dims.append("level")
+        dims.extend([lat_name, lon_name])
+        da_clim = da_clim.transpose(*dims)
+        if hasattr(da_clim.data, "chunks"):
+            da_clim = da_clim.chunk({dim: -1 for dim in dims})
     else:
         raise ValueError("Climatology must have ('dayofyear'[, 'hour']) or 'time' dimension.")
 
-    da_clim_lead = da_clim_lead.assign_coords(
-        time=da_truth_lead["time"].values,
-        latitude=da_truth_lead["latitude"].values,
-        longitude=da_truth_lead["longitude"].values,
+    if PRELOAD_SELECTED_ARRAYS:
+        da_clim = da_clim.load()
+    return np.asarray(da_clim.values, dtype=np.float32)
+
+
+def _prepare_forecast_numpy(da_forecast: xr.DataArray) -> np.ndarray:
+    lat_name, lon_name = _lat_lon_dim_names(da_forecast)
+    dims = ["init_time", "lead_time"]
+    if "level" in da_forecast.dims:
+        dims.append("level")
+    dims.extend([lat_name, lon_name])
+    da_forecast = da_forecast.transpose(*dims)
+    if hasattr(da_forecast.data, "chunks"):
+        init_chunk = int(min(max(1, FORECAST_INIT_CHUNK), da_forecast.sizes["init_time"]))
+        chunk_map = {dim: -1 for dim in dims}
+        chunk_map["init_time"] = init_chunk
+        da_forecast = da_forecast.chunk(chunk_map)
+    if PRELOAD_SELECTED_ARRAYS:
+        da_forecast = da_forecast.load()
+    return np.asarray(da_forecast.values, dtype=np.float32)
+
+
+def _nanmean_over_space(arr: np.ndarray) -> np.ndarray:
+    valid = np.isfinite(arr)
+    count = valid.sum(axis=(1, 2))
+    total = np.where(valid, arr, 0.0).sum(axis=(1, 2), dtype=np.float64)
+    out = np.full((arr.shape[0],), np.nan, dtype=np.float64)
+    np.divide(total, count, out=out, where=count > 0)
+    return out.astype(np.float32, copy=False)
+
+
+def _nanmean_1d(arr: np.ndarray) -> np.float32:
+    valid = np.isfinite(arr)
+    if not np.any(valid):
+        return np.float32(np.nan)
+    return np.float32(arr[valid].mean(dtype=np.float64))
+
+
+def compute_rmse_and_acc_numpy(
+    truth_np: np.ndarray,
+    clim_np: np.ndarray,
+    forecast_np: np.ndarray,
+    lat_weights_np: np.ndarray,
+) -> tuple[np.float32, np.float32]:
+    weights_2d = lat_weights_np[:, None]
+
+    diff_sq = (forecast_np - truth_np) ** 2
+    rmse_per_time = np.sqrt(_nanmean_over_space(diff_sq * weights_2d)).astype(np.float32, copy=False)
+    rmse = _nanmean_1d(rmse_per_time)
+
+    truth_anom = truth_np - clim_np
+    forecast_anom = forecast_np - clim_np
+    shared_mask = np.isfinite(truth_anom) & np.isfinite(forecast_anom)
+    truth_anom = np.where(shared_mask, truth_anom, np.nan)
+    forecast_anom = np.where(shared_mask, forecast_anom, np.nan)
+
+    num = _nanmean_over_space((truth_anom * forecast_anom) * weights_2d)
+    truth_norm = np.sqrt(_nanmean_over_space((truth_anom**2) * weights_2d)).astype(np.float32, copy=False)
+    forecast_norm = np.sqrt(_nanmean_over_space((forecast_anom**2) * weights_2d)).astype(
+        np.float32,
+        copy=False,
     )
-    return da_forecast_lead, da_truth_lead, da_clim_lead
+    acc_per_time = num / (truth_norm * forecast_norm + 1e-12)
+    acc = _nanmean_1d(acc_per_time)
+    return rmse, acc
 
 
-def compute_metrics_by_lead(
-    da_truth: xr.DataArray,
-    da_clim: xr.DataArray,
-    da_forecast: xr.DataArray,
-    lat_weights: xr.DataArray,
+def build_alignment_plan(
+    ds_truth: xr.Dataset,
+    ds_clim: xr.Dataset,
+    ds_forecast: xr.Dataset,
+) -> list[dict[str, np.ndarray] | None]:
+    truth_times = pd.DatetimeIndex(pd.to_datetime(ds_truth["time"].values))
+    init_times = pd.DatetimeIndex(pd.to_datetime(ds_forecast["init_time"].values))
+    lead_values = pd.to_timedelta(ds_forecast["lead_time"].values)
+
+    clim_uses_day_hour = "dayofyear" in ds_clim.dims
+    clim_uses_time = "time" in ds_clim.dims
+    if not clim_uses_day_hour and not clim_uses_time:
+        raise ValueError("Climatology must have ('dayofyear'[, 'hour']) or 'time' dimension.")
+
+    hour_to_index: dict[int, int] | None = None
+    clim_times: pd.DatetimeIndex | None = None
+    if clim_uses_day_hour and "hour" in ds_clim.dims:
+        hour_to_index = {int(hour): i for i, hour in enumerate(np.asarray(ds_clim["hour"].values))}
+    elif clim_uses_time:
+        clim_times = pd.DatetimeIndex(pd.to_datetime(ds_clim["time"].values))
+
+    plans: list[dict[str, np.ndarray] | None] = []
+    for lead_time_value in lead_values:
+        valid_times = init_times + lead_time_value
+        in_range = (valid_times >= truth_times[0]) & (valid_times <= truth_times[-1])
+        if not np.any(in_range):
+            plans.append(None)
+            continue
+
+        valid_times = valid_times[in_range]
+        forecast_indices = np.flatnonzero(np.asarray(in_range))
+        truth_indices = truth_times.get_indexer(valid_times)
+        exact = truth_indices >= 0
+        if not np.any(exact):
+            plans.append(None)
+            continue
+
+        valid_times = valid_times[exact]
+        forecast_indices = forecast_indices[exact].astype(np.int32, copy=False)
+        truth_indices = truth_indices[exact].astype(np.int32, copy=False)
+
+        plan: dict[str, np.ndarray] = {
+            "forecast_indices": forecast_indices,
+            "truth_indices": truth_indices,
+        }
+        if clim_uses_day_hour:
+            plan["dayofyear_indices"] = np.asarray(valid_times.dayofyear, dtype=np.int16) - 1
+            if hour_to_index is not None:
+                plan["hour_indices"] = np.asarray(
+                    [hour_to_index[int(hour)] for hour in valid_times.hour],
+                    dtype=np.int16,
+                )
+        else:
+            assert clim_times is not None
+            plan["clim_time_indices"] = clim_times.get_indexer(valid_times, method="nearest").astype(
+                np.int32, copy=False
+            )
+        plans.append(plan)
+    return plans
+
+
+def compute_metrics_by_lead_fast(
+    truth_np: np.ndarray,
+    clim_np: np.ndarray,
+    forecast_np: np.ndarray,
+    lead_alignments: list[dict[str, np.ndarray] | None],
+    lat_weights_np: np.ndarray,
+    lead_values: np.ndarray,
     progress_label: str | None = None,
 ) -> tuple[xr.DataArray, xr.DataArray]:
-    n_lead = int(da_forecast.sizes["lead_time"])
+    n_lead = int(forecast_np.shape[1])
     rmse_out = np.full((n_lead,), np.nan, dtype=np.float32)
     acc_out = np.full((n_lead,), np.nan, dtype=np.float32)
 
     lead_desc = "lead_time" if progress_label is None else f"lead_time | {progress_label}"
-    for ilead in tqdm(range(n_lead), total=n_lead, desc=lead_desc, leave=False, position=1):
-        da_forecast_lead, da_truth_lead, da_clim_lead = align_one_lead(
-            da_truth,
-            da_clim,
-            da_forecast,
-            ilead,
-        )
-        if da_forecast_lead.sizes.get("time", 0) == 0:
+    for ilead, plan in tqdm(
+        enumerate(lead_alignments),
+        total=n_lead,
+        desc=lead_desc,
+        leave=False,
+        position=1,
+        mininterval=TQDM_MININTERVAL,
+    ):
+        if plan is None:
             continue
-        rmse, acc = compute_rmse_and_acc(
-            da_truth_lead,
-            da_clim_lead,
-            da_forecast_lead,
-            lat_weights,
+
+        forecast_slice = forecast_np[plan["forecast_indices"], ilead, :, :]
+        truth_slice = truth_np[plan["truth_indices"], :, :]
+
+        if "dayofyear_indices" in plan:
+            if "hour_indices" in plan:
+                clim_slice = clim_np[plan["hour_indices"], plan["dayofyear_indices"], :, :]
+            else:
+                clim_slice = clim_np[plan["dayofyear_indices"], :, :]
+        else:
+            clim_slice = clim_np[plan["clim_time_indices"], :, :]
+
+        rmse, acc = compute_rmse_and_acc_numpy(
+            truth_slice,
+            clim_slice,
+            forecast_slice,
+            lat_weights_np,
         )
         rmse_out[ilead] = rmse
         acc_out[ilead] = acc
 
-    coords = {"lead_time": da_forecast["lead_time"].values}
+    coords = {"lead_time": lead_values}
     rmse_da = xr.DataArray(rmse_out, dims=("lead_time",), coords=coords, name="rmse")
     acc_da = xr.DataArray(acc_out, dims=("lead_time",), coords=coords, name="acc")
     return rmse_da, acc_da
@@ -411,6 +493,30 @@ def var_level_name(var_name: str, level: float | None) -> str:
     if float(level).is_integer():
         return f"{var_name}@{int(level)}"
     return f"{var_name}@{level}"
+
+
+def _group_targets_by_var(targets: list[tuple[str, float | None]]) -> list[tuple[str, list[float | None]]]:
+    grouped: dict[str, list[float | None]] = {}
+    for var_name, level_value in targets:
+        grouped.setdefault(var_name, []).append(level_value)
+    return list(grouped.items())
+
+
+def _level_indices_from_block(
+    da_block: xr.DataArray,
+    level_values: list[float | None],
+) -> list[tuple[float | None, int]]:
+    if "level" not in da_block.dims:
+        return [(None, 0)]
+
+    levels = np.asarray(da_block["level"].values, dtype=np.float64)
+    out: list[tuple[float | None, int]] = []
+    for level_value in level_values:
+        if level_value is None:
+            raise ValueError(f"Level target is None for non-surface variable with levels={levels.tolist()}")
+        idx = int(np.argmin(np.abs(levels - float(level_value))))
+        out.append((level_value, idx))
+    return out
 
 
 def lead_to_hours(lead_values: np.ndarray) -> np.ndarray:
@@ -439,6 +545,10 @@ def main() -> None:
     }
     lat_name = "latitude" if "latitude" in ds_truth["truth"].dims else "lat"
     lat_weights = get_lat_weights_aligned(ds_truth["truth"][lat_name])
+    alignment_by_source = {
+        source_name: build_alignment_plan(ds_truth, ds_clim, ds_forecast)
+        for source_name, ds_forecast in forecast_datasets.items()
+    }
 
     source_targets = {
         source_name: build_all_targets(ds_forecast)
@@ -447,51 +557,81 @@ def main() -> None:
     targets = _common_targets_across_sources(source_targets) if TARGETS is None else TARGETS
     if not targets:
         raise RuntimeError("No common targets found across forecast datasets.")
+    grouped_targets = _group_targets_by_var(targets)
 
     rmse_by_source: dict[str, list[xr.DataArray]] = {}
     acc_by_source: dict[str, list[xr.DataArray]] = {}
     forecast_source_order = list(forecast_datasets.keys())
     total_targets = len(targets)
+    processed_targets = 0
     target_iter = tqdm(
-        enumerate(targets, start=1),
-        total=total_targets,
-        desc="variable/level",
+        grouped_targets,
+        total=len(grouped_targets),
+        desc="variable",
         position=0,
+        mininterval=TQDM_MININTERVAL,
     )
-    for itarget, (var_name, level_value) in target_iter:
-        var_level = var_level_name(var_name, level_value)
-        target_iter.set_postfix_str(var_level)
+    for var_name, level_values in target_iter:
+        target_iter.set_postfix_str(var_name)
 
-        da_truth = select_truth_var(ds_truth, var_name, level_value)
-        da_clim = select_clim_var(ds_clim, var_name, level_value)
+        da_truth_block = select_truth_var_block(ds_truth, var_name)
+        da_clim_block = select_clim_var_block(ds_clim, var_name)
+        local_lat_weights = np.asarray(
+            lat_weights.sel({lat_weights.dims[0]: da_truth_block[lat_name]}).values,
+            dtype=np.float32,
+        )
+        truth_block_np = _prepare_truth_numpy(da_truth_block)
+        clim_block_np = _prepare_clim_numpy(da_clim_block)
+        level_indices = _level_indices_from_block(da_truth_block, level_values)
+        processed_target_indices = [
+            processed_targets + idx for idx in range(1, len(level_indices) + 1)
+        ]
+        processed_targets += len(level_indices)
+
         for source_name, ds_forecast in forecast_datasets.items():
-            da_forecast = select_forecast_var(ds_forecast, var_name, level_value)
+            da_forecast_block = select_forecast_var_block(ds_forecast, var_name)
 
-            if da_truth.sizes.get("latitude", -1) != da_forecast.sizes.get("latitude", -1):
+            if da_truth_block.sizes.get("latitude", -1) != da_forecast_block.sizes.get("latitude", -1):
                 raise ValueError(
-                    f"Latitude size mismatch for {var_name}: truth={da_truth.sizes.get('latitude')}, "
-                    f"forecast={da_forecast.sizes.get('latitude')} | source={source_name}"
+                    f"Latitude size mismatch for {var_name}: truth={da_truth_block.sizes.get('latitude')}, "
+                    f"forecast={da_forecast_block.sizes.get('latitude')} | source={source_name}"
                 )
-            if da_truth.sizes.get("longitude", -1) != da_forecast.sizes.get("longitude", -1):
+            if da_truth_block.sizes.get("longitude", -1) != da_forecast_block.sizes.get("longitude", -1):
                 raise ValueError(
-                    f"Longitude size mismatch for {var_name}: truth={da_truth.sizes.get('longitude')}, "
-                    f"forecast={da_forecast.sizes.get('longitude')} | source={source_name}"
+                    f"Longitude size mismatch for {var_name}: truth={da_truth_block.sizes.get('longitude')}, "
+                    f"forecast={da_forecast_block.sizes.get('longitude')} | source={source_name}"
                 )
 
-            da_truth_opt, da_clim_opt, da_forecast_opt = optimize_selected_arrays_for_speed(
-                da_truth,
-                da_clim,
-                da_forecast,
-            )
-            rmse_da, acc_da = compute_metrics_by_lead(
-                da_truth_opt,
-                da_clim_opt,
-                da_forecast_opt,
-                lat_weights,
-                progress_label=f"{source_name} {itarget}/{total_targets} {var_level}",
-            )
-            rmse_by_source.setdefault(source_name, []).append(rmse_da.expand_dims(var_level=[var_level]))
-            acc_by_source.setdefault(source_name, []).append(acc_da.expand_dims(var_level=[var_level]))
+            forecast_block_np = _prepare_forecast_numpy(da_forecast_block)
+            lead_values_np = da_forecast_block["lead_time"].values
+
+            for (level_value, level_idx), target_idx in zip(level_indices, processed_target_indices, strict=False):
+                var_level = var_level_name(var_name, level_value)
+
+                if da_truth_block.ndim == 4:
+                    truth_np = truth_block_np[:, level_idx, :, :]
+                    clim_np = (
+                        clim_block_np[:, :, level_idx, :, :]
+                        if "dayofyear" in da_clim_block.dims
+                        else clim_block_np[:, level_idx, :, :]
+                    )
+                else:
+                    truth_np = truth_block_np
+                    clim_np = clim_block_np
+
+                forecast_np = forecast_block_np[:, :, level_idx, :, :] if da_forecast_block.ndim == 5 else forecast_block_np
+
+                rmse_da, acc_da = compute_metrics_by_lead_fast(
+                    truth_np,
+                    clim_np,
+                    forecast_np,
+                    alignment_by_source[source_name],
+                    local_lat_weights,
+                    lead_values_np,
+                    progress_label=f"{source_name} {target_idx}/{total_targets} {var_level}",
+                )
+                rmse_by_source.setdefault(source_name, []).append(rmse_da.expand_dims(var_level=[var_level]))
+                acc_by_source.setdefault(source_name, []).append(acc_da.expand_dims(var_level=[var_level]))
 
     rmse_source_arrays: list[xr.DataArray] = []
     acc_source_arrays: list[xr.DataArray] = []
