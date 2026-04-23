@@ -1,0 +1,17 @@
+_target_: MyModel.modules.GeoArchesDetForecastModule
+
+state_key: ${data.state_variables.0}
+stats_path: ${data.stats_path}
+time_key: time
+time_units: ${data.time_units}
+time_calendar: ${data.time_calendar}
+use_time_cond: true
+use_prev: false
+cond_dim: ${network.cond_dim}
+
+level_variable_indices: [0, 1, 2, 3, 4, 5]
+surface_variable_indices: [6, 7, 8, 9]
+level_count: 13
+surface_level_index: 0
+loss_pow: 2
+use_weatherbench_lat_coeffs: true

@@ -20,16 +20,17 @@ CLIM_DATA_PATH = DATA_ROOT / "clim_data_same_arch.zarr"
 STATS_PATH = DATA_ROOT / "mean_std_all_timefirst_spatial_avg.pt"
 FORECAST_ROOT = REPO_ROOT / "data/forecasts"
 FORECAST_SOURCES: dict[str, Path] = {
-    # "flow_forecast_003_ens10": FORECAST_ROOT / "flow_forecast_003_ens10" / "forecast.zarr",
+    "flow_forecast_003_ens10": FORECAST_ROOT / "flow_forecast_003_ens10_mean" / "forecast.zarr",
+    "flow_forecast_003_ens10_member0": FORECAST_ROOT / "flow_forecast_003_ens10_member0" / "forecast.zarr",
     "det_forecast_001": FORECAST_ROOT / "det_forecast_001" / "forecast.zarr",
 }
 
-# Ensemble handling for forecast output:
-# - "mean": evaluate ensemble mean
-# - "member": evaluate one specified member
-ENSEMBLE_MODE = "mean"
-ENSEMBLE_MEMBER_INDEX = 0
+# These forecast sources are all deterministic at evaluation time.
+# The flow ensemble mean and member0 are precomputed into standalone zarrs.
+DEFAULT_ENSEMBLE_MODE = "mean"
+DEFAULT_ENSEMBLE_MEMBER_INDEX = 0
 ENSEMBLE_DIM_NAMES = ("ensemble", "member")
+ENSEMBLE_EVALS_BY_SOURCE: dict[str, list[dict[str, object]]] = {}
 
 # Performance knobs (do not change metric definition/results)
 FORECAST_INIT_CHUNK = 366
@@ -48,14 +49,8 @@ SURFACE_VARS = {
 
 
 def _output_tag() -> str:
-    if ENSEMBLE_MODE == "mean":
-        return "ensemble_mean"
-    if ENSEMBLE_MODE == "member":
-        return f"member{ENSEMBLE_MEMBER_INDEX}"
-    raise ValueError(
-        f"Unsupported ENSEMBLE_MODE={ENSEMBLE_MODE!r}. "
-        "Use 'mean' or 'member'."
-    )
+    # Keep the output filenames stable for downstream plotting scripts.
+    return "ensemble_variants"
 
 
 OUTPUT_DIR = FORECAST_ROOT / "evaluation"
@@ -109,23 +104,69 @@ def get_ensemble_dim(da: xr.DataArray) -> str | None:
     return None
 
 
-def reduce_forecast_ensemble(da: xr.DataArray) -> xr.DataArray:
+def reduce_forecast_ensemble(
+    da: xr.DataArray,
+    ensemble_mode: str | None = None,
+    ensemble_member_index: int = 0,
+) -> xr.DataArray:
     ensemble_dim = get_ensemble_dim(da)
     if ensemble_dim is None:
         return da
 
-    if ENSEMBLE_MODE == "mean":
+    if ensemble_mode is None:
+        ensemble_mode = DEFAULT_ENSEMBLE_MODE
+
+    if ensemble_mode == "mean":
         return da.mean(dim=ensemble_dim, skipna=True)
 
-    if ENSEMBLE_MODE == "member":
+    if ensemble_mode == "member":
         max_index = da.sizes[ensemble_dim] - 1
-        member_index = min(max(0, ENSEMBLE_MEMBER_INDEX), max_index)
+        member_index = min(max(0, ensemble_member_index), max_index)
         return da.isel({ensemble_dim: member_index})
 
     raise ValueError(
-        f"Unsupported ENSEMBLE_MODE={ENSEMBLE_MODE!r}. "
+        f"Unsupported ensemble_mode={ensemble_mode!r}. "
         "Use 'mean' or 'member'."
     )
+
+
+def _default_forecast_eval_spec(
+    source_name: str,
+    ds_forecast: xr.Dataset,
+) -> list[dict[str, object]]:
+    da = ds_forecast["truth"]
+    ensemble_dim = get_ensemble_dim(da)
+    if ensemble_dim is None:
+        return [{
+            "forecast_name": source_name,
+            "mode": None,
+            "member_index": 0,
+        }]
+    return [{
+        "forecast_name": source_name,
+        "mode": DEFAULT_ENSEMBLE_MODE,
+        "member_index": int(DEFAULT_ENSEMBLE_MEMBER_INDEX),
+    }]
+
+
+def get_forecast_eval_specs(
+    source_name: str,
+    ds_forecast: xr.Dataset,
+) -> list[dict[str, object]]:
+    raw_specs = ENSEMBLE_EVALS_BY_SOURCE.get(source_name)
+    if raw_specs is None:
+        return _default_forecast_eval_spec(source_name, ds_forecast)
+
+    specs: list[dict[str, object]] = []
+    for raw_spec in raw_specs:
+        specs.append(
+            {
+                "forecast_name": str(raw_spec["forecast_name"]),
+                "mode": raw_spec.get("mode"),
+                "member_index": int(raw_spec.get("member_index", 0)),
+            }
+        )
+    return specs
 
 
 def select_truth_var(
@@ -196,8 +237,15 @@ def select_forecast_var(
     ds_forecast: xr.Dataset,
     var_name: str,
     level_value: float | None,
+    ensemble_mode: str | None = None,
+    ensemble_member_index: int = 0,
 ) -> xr.DataArray:
-    da = select_forecast_var_block(ds_forecast, var_name)
+    da = select_forecast_var_block(
+        ds_forecast,
+        var_name,
+        ensemble_mode=ensemble_mode,
+        ensemble_member_index=ensemble_member_index,
+    )
     if "level" in da.dims:
         if level_value is None:
             raise ValueError(f"Variable '{var_name}' requires level_value, got None.")
@@ -205,7 +253,10 @@ def select_forecast_var(
     return da
 
 
-def select_forecast_var_block(ds_forecast: xr.Dataset, var_name: str) -> xr.DataArray:
+def _select_forecast_var_block_raw(
+    ds_forecast: xr.Dataset,
+    var_name: str,
+) -> xr.DataArray:
     if "truth" not in ds_forecast.data_vars:
         raise KeyError("Packed forecast variable 'truth' not found in forecast dataset.")
 
@@ -215,13 +266,30 @@ def select_forecast_var_block(ds_forecast: xr.Dataset, var_name: str) -> xr.Data
     if "var_name" not in da.coords:
         raise KeyError("`var_name` coordinate not found in packed forecast dataset.")
 
-    da = reduce_forecast_ensemble(da)
+    # Slice the current variable before any ensemble reduction to avoid
+    # computing ensemble statistics for unrelated variables.
     da = da.sel(var_name=var_name)
     if "var_name" in da.dims:
         da = da.squeeze("var_name", drop=True)
 
     if "level" in da.dims and var_name in SURFACE_VARS:
         da = da.isel(level=0, drop=True)
+
+    return da
+
+
+def select_forecast_var_block(
+    ds_forecast: xr.Dataset,
+    var_name: str,
+    ensemble_mode: str | None = None,
+    ensemble_member_index: int = 0,
+) -> xr.DataArray:
+    da = _select_forecast_var_block_raw(ds_forecast, var_name)
+    da = reduce_forecast_ensemble(
+        da,
+        ensemble_mode=ensemble_mode,
+        ensemble_member_index=ensemble_member_index,
+    )
 
     return da
 
@@ -314,8 +382,26 @@ def _prepare_clim_numpy(da_clim: xr.DataArray) -> np.ndarray:
 
 
 def _prepare_forecast_numpy(da_forecast: xr.DataArray) -> np.ndarray:
+    da_forecast = _prepare_forecast_da(da_forecast)
+    if PRELOAD_SELECTED_ARRAYS:
+        da_forecast = da_forecast.load()
+    return np.asarray(da_forecast.values, dtype=np.float32)
+
+
+def _prepare_forecast_da(
+    da_forecast: xr.DataArray,
+    keep_ensemble: bool = False,
+) -> xr.DataArray:
     lat_name, lon_name = _lat_lon_dim_names(da_forecast)
     dims = ["init_time", "lead_time"]
+    ensemble_dim = get_ensemble_dim(da_forecast)
+    if ensemble_dim is not None:
+        if not keep_ensemble:
+            raise ValueError(
+                f"Ensemble dimension {ensemble_dim!r} is still present; reduce ensemble first or "
+                "call _prepare_forecast_da(..., keep_ensemble=True)."
+            )
+        dims.append(ensemble_dim)
     if "level" in da_forecast.dims:
         dims.append("level")
     dims.extend([lat_name, lon_name])
@@ -325,9 +411,50 @@ def _prepare_forecast_numpy(da_forecast: xr.DataArray) -> np.ndarray:
         chunk_map = {dim: -1 for dim in dims}
         chunk_map["init_time"] = init_chunk
         da_forecast = da_forecast.chunk(chunk_map)
-    if PRELOAD_SELECTED_ARRAYS:
-        da_forecast = da_forecast.load()
-    return np.asarray(da_forecast.values, dtype=np.float32)
+    return da_forecast
+
+
+def _prepare_forecast_variants_for_var(
+    ds_forecast: xr.Dataset,
+    var_name: str,
+    eval_specs: list[dict[str, object]],
+) -> list[dict[str, object]]:
+    da_forecast_base = _select_forecast_var_block_raw(ds_forecast, var_name)
+    ensemble_dim = get_ensemble_dim(da_forecast_base)
+    da_forecast_base = _prepare_forecast_da(
+        da_forecast_base,
+        keep_ensemble=ensemble_dim is not None,
+    )
+
+    # When a source emits multiple ensemble-derived evaluation variants,
+    # materialize the selected variable block once and reuse it in memory.
+    should_materialize_base = PRELOAD_SELECTED_ARRAYS or (
+        ensemble_dim is not None and len(eval_specs) > 1
+    )
+    if should_materialize_base:
+        da_forecast_base = da_forecast_base.load()
+
+    prepared_variants: list[dict[str, object]] = []
+    for eval_spec in eval_specs:
+        forecast_name = str(eval_spec["forecast_name"])
+        da_forecast_variant = reduce_forecast_ensemble(
+            da_forecast_base,
+            ensemble_mode=(
+                None if eval_spec.get("mode") is None else str(eval_spec.get("mode"))
+            ),
+            ensemble_member_index=int(eval_spec.get("member_index", 0)),
+        )
+        prepared_variants.append(
+            {
+                "forecast_name": forecast_name,
+                "forecast_np": np.asarray(da_forecast_variant.values, dtype=np.float32),
+                "lead_values": da_forecast_variant["lead_time"].values,
+                "ndim": da_forecast_variant.ndim,
+                "latitude_size": da_forecast_variant.sizes.get("latitude", -1),
+                "longitude_size": da_forecast_variant.sizes.get("longitude", -1),
+            }
+        )
+    return prepared_variants
 
 
 def _nanmean_over_space(arr: np.ndarray) -> np.ndarray:
@@ -543,6 +670,10 @@ def main() -> None:
         source_name: open_dataset_auto(forecast_path)
         for source_name, forecast_path in FORECAST_SOURCES.items()
     }
+    forecast_eval_specs = {
+        source_name: get_forecast_eval_specs(source_name, ds_forecast)
+        for source_name, ds_forecast in forecast_datasets.items()
+    }
     lat_name = "latitude" if "latitude" in ds_truth["truth"].dims else "lat"
     lat_weights = get_lat_weights_aligned(ds_truth["truth"][lat_name])
     alignment_by_source = {
@@ -559,9 +690,13 @@ def main() -> None:
         raise RuntimeError("No common targets found across forecast datasets.")
     grouped_targets = _group_targets_by_var(targets)
 
-    rmse_by_source: dict[str, list[xr.DataArray]] = {}
-    acc_by_source: dict[str, list[xr.DataArray]] = {}
-    forecast_source_order = list(forecast_datasets.keys())
+    rmse_by_forecast_name: dict[str, list[xr.DataArray]] = {}
+    acc_by_forecast_name: dict[str, list[xr.DataArray]] = {}
+    forecast_name_order = [
+        str(spec["forecast_name"])
+        for source_name in forecast_datasets
+        for spec in forecast_eval_specs[source_name]
+    ]
     total_targets = len(targets)
     processed_targets = 0
     target_iter = tqdm(
@@ -589,59 +724,78 @@ def main() -> None:
         processed_targets += len(level_indices)
 
         for source_name, ds_forecast in forecast_datasets.items():
-            da_forecast_block = select_forecast_var_block(ds_forecast, var_name)
+            prepared_forecast_variants = _prepare_forecast_variants_for_var(
+                ds_forecast,
+                var_name,
+                forecast_eval_specs[source_name],
+            )
+            for prepared_forecast in prepared_forecast_variants:
+                forecast_name = str(prepared_forecast["forecast_name"])
 
-            if da_truth_block.sizes.get("latitude", -1) != da_forecast_block.sizes.get("latitude", -1):
-                raise ValueError(
-                    f"Latitude size mismatch for {var_name}: truth={da_truth_block.sizes.get('latitude')}, "
-                    f"forecast={da_forecast_block.sizes.get('latitude')} | source={source_name}"
-                )
-            if da_truth_block.sizes.get("longitude", -1) != da_forecast_block.sizes.get("longitude", -1):
-                raise ValueError(
-                    f"Longitude size mismatch for {var_name}: truth={da_truth_block.sizes.get('longitude')}, "
-                    f"forecast={da_forecast_block.sizes.get('longitude')} | source={source_name}"
-                )
-
-            forecast_block_np = _prepare_forecast_numpy(da_forecast_block)
-            lead_values_np = da_forecast_block["lead_time"].values
-
-            for (level_value, level_idx), target_idx in zip(level_indices, processed_target_indices, strict=False):
-                var_level = var_level_name(var_name, level_value)
-
-                if da_truth_block.ndim == 4:
-                    truth_np = truth_block_np[:, level_idx, :, :]
-                    clim_np = (
-                        clim_block_np[:, :, level_idx, :, :]
-                        if "dayofyear" in da_clim_block.dims
-                        else clim_block_np[:, level_idx, :, :]
+                if da_truth_block.sizes.get("latitude", -1) != int(prepared_forecast["latitude_size"]):
+                    raise ValueError(
+                        f"Latitude size mismatch for {var_name}: truth={da_truth_block.sizes.get('latitude')}, "
+                        f"forecast={prepared_forecast['latitude_size']} | source={forecast_name}"
                     )
-                else:
-                    truth_np = truth_block_np
-                    clim_np = clim_block_np
+                if da_truth_block.sizes.get("longitude", -1) != int(prepared_forecast["longitude_size"]):
+                    raise ValueError(
+                        f"Longitude size mismatch for {var_name}: truth={da_truth_block.sizes.get('longitude')}, "
+                        f"forecast={prepared_forecast['longitude_size']} | source={forecast_name}"
+                    )
 
-                forecast_np = forecast_block_np[:, :, level_idx, :, :] if da_forecast_block.ndim == 5 else forecast_block_np
+                forecast_block_np = np.asarray(prepared_forecast["forecast_np"], dtype=np.float32)
+                lead_values_np = np.asarray(prepared_forecast["lead_values"])
+                forecast_ndim = int(prepared_forecast["ndim"])
 
-                rmse_da, acc_da = compute_metrics_by_lead_fast(
-                    truth_np,
-                    clim_np,
-                    forecast_np,
-                    alignment_by_source[source_name],
-                    local_lat_weights,
-                    lead_values_np,
-                    progress_label=f"{source_name} {target_idx}/{total_targets} {var_level}",
-                )
-                rmse_by_source.setdefault(source_name, []).append(rmse_da.expand_dims(var_level=[var_level]))
-                acc_by_source.setdefault(source_name, []).append(acc_da.expand_dims(var_level=[var_level]))
+                for (level_value, level_idx), target_idx in zip(level_indices, processed_target_indices, strict=False):
+                    var_level = var_level_name(var_name, level_value)
+
+                    if da_truth_block.ndim == 4:
+                        truth_np = truth_block_np[:, level_idx, :, :]
+                        clim_np = (
+                            clim_block_np[:, :, level_idx, :, :]
+                            if "dayofyear" in da_clim_block.dims
+                            else clim_block_np[:, level_idx, :, :]
+                        )
+                    else:
+                        truth_np = truth_block_np
+                        clim_np = clim_block_np
+
+                    forecast_np = (
+                        forecast_block_np[:, :, level_idx, :, :]
+                        if forecast_ndim == 5
+                        else forecast_block_np
+                    )
+
+                    rmse_da, acc_da = compute_metrics_by_lead_fast(
+                        truth_np,
+                        clim_np,
+                        forecast_np,
+                        alignment_by_source[source_name],
+                        local_lat_weights,
+                        lead_values_np,
+                        progress_label=f"{forecast_name} {target_idx}/{total_targets} {var_level}",
+                    )
+                    rmse_by_forecast_name.setdefault(forecast_name, []).append(
+                        rmse_da.expand_dims(var_level=[var_level])
+                    )
+                    acc_by_forecast_name.setdefault(forecast_name, []).append(
+                        acc_da.expand_dims(var_level=[var_level])
+                    )
 
     rmse_source_arrays: list[xr.DataArray] = []
     acc_source_arrays: list[xr.DataArray] = []
-    for source_name in forecast_source_order:
-        source_rmse_list = rmse_by_source.get(source_name, [])
-        source_acc_list = acc_by_source.get(source_name, [])
+    for forecast_name in forecast_name_order:
+        source_rmse_list = rmse_by_forecast_name.get(forecast_name, [])
+        source_acc_list = acc_by_forecast_name.get(forecast_name, [])
         if not source_rmse_list or not source_acc_list:
             continue
-        source_rmse = xr.concat(source_rmse_list, dim="var_level").expand_dims(forecast_name=[source_name])
-        source_acc = xr.concat(source_acc_list, dim="var_level").expand_dims(forecast_name=[source_name])
+        source_rmse = xr.concat(source_rmse_list, dim="var_level").expand_dims(
+            forecast_name=[forecast_name]
+        )
+        source_acc = xr.concat(source_acc_list, dim="var_level").expand_dims(
+            forecast_name=[forecast_name]
+        )
         rmse_source_arrays.append(source_rmse)
         acc_source_arrays.append(source_acc)
 
@@ -656,10 +810,14 @@ def main() -> None:
             "method": "mymodel_test_style_acc_rmse_multi_source",
             "truth_data_path": str(TRUTH_DATA_PATH),
             "clim_data_path": str(CLIM_DATA_PATH),
-            "forecast_sources": ",".join(forecast_source_order),
+            "forecast_sources": ",".join(forecast_name_order),
             "forecast_paths_repr": "; ".join(f"{name}={path}" for name, path in FORECAST_SOURCES.items()),
-            "ensemble_mode": ENSEMBLE_MODE,
-            "ensemble_member_index": int(ENSEMBLE_MEMBER_INDEX),
+            "default_ensemble_mode": DEFAULT_ENSEMBLE_MODE,
+            "default_ensemble_member_index": int(DEFAULT_ENSEMBLE_MEMBER_INDEX),
+            "ensemble_eval_specs_repr": "; ".join(
+                f"{source_name}={forecast_eval_specs[source_name]!r}"
+                for source_name in forecast_datasets
+            ),
             "target_count": int(total_targets),
             "targets_source": "common_auto_from_packed_forecast_datasets" if TARGETS is None else "manual_override",
             "alignment": "valid_time = init_time + lead_time",

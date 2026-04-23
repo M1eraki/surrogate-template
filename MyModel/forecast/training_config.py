@@ -214,6 +214,55 @@ def _ensure_forecast_module_links(
     )
 
 
+def _replace_forecast_sections_from_training_cfg(
+        cfg: DictConfig,
+        training_cfg: DictConfig,
+        training_config_path: Path,
+) -> None:
+    for section in _FORECAST_SECTIONS:
+        training_node = training_cfg.get(section)
+        if training_node is None:
+            raise ValueError(
+                f"Training config at {training_config_path} "
+                f"does not contain the required '{section}' "
+                "section."
+            )
+        cfg[section] = _clone_node(training_node)
+
+
+def _extract_forecast_module_runtime_overrides(
+        forecast_module_cfg: DictConfig | None,
+        training_forecast_module_cfg: DictConfig,
+) -> DictConfig:
+    overrides = OmegaConf.create({})
+    if forecast_module_cfg is None:
+        return overrides
+
+    reserved_keys = {
+        "_target_",
+        "network",
+        "pre_pipeline",
+        "post_pipeline",
+    }
+    for key, value in forecast_module_cfg.items():
+        if key in reserved_keys:
+            continue
+        if key not in training_forecast_module_cfg:
+            overrides[key] = _clone_node(value)
+    return overrides
+
+
+def _should_replace_ckpt_from_training_run(
+        cfg: DictConfig,
+        training_run_dir: Path,
+) -> bool:
+    ckpt_path = cfg.get("ckpt_path")
+    if ckpt_path in (None, ""):
+        return True
+    ckpt_path_obj = Path(str(ckpt_path))
+    return ckpt_path_obj.parent != training_run_dir
+
+
 def resolve_forecast_config(
         cfg: DictConfig,
 ) -> DictConfig:
@@ -255,38 +304,67 @@ def resolve_forecast_config(
     with open_dict(cfg):
         cfg.training_run_dir = str(training_run_dir)
 
-        for section in missing_sections:
-            training_node = training_cfg.get(section)
-            if training_node is None:
-                raise ValueError(
-                    f"Training config at {training_config_path} "
-                    f"does not contain the required '{section}' "
-                    "section."
-                )
-            cfg[section] = _clone_node(training_node)
-
-        if missing_target:
-            inferred_forecast_module = (
+        if explicit_training_run_dir:
+            _replace_forecast_sections_from_training_cfg(
+                cfg,
+                training_cfg,
+                training_config_path,
+            )
+            training_forecast_module = (
                 _build_forecast_module_from_training_cfg(
                     training_cfg
                 )
             )
-            existing_forecast_module = cfg.get(
-                "forecast_module"
+            runtime_forecast_overrides = (
+                _extract_forecast_module_runtime_overrides(
+                    cfg.get("forecast_module"),
+                    training_forecast_module,
+                )
             )
-            if existing_forecast_module is None:
-                cfg.forecast_module = (
-                    inferred_forecast_module
+            cfg.forecast_module = OmegaConf.merge(
+                training_forecast_module,
+                runtime_forecast_overrides,
+            )
+        else:
+            for section in missing_sections:
+                training_node = training_cfg.get(section)
+                if training_node is None:
+                    raise ValueError(
+                        f"Training config at {training_config_path} "
+                        f"does not contain the required '{section}' "
+                        "section."
+                    )
+                cfg[section] = _clone_node(training_node)
+
+            if missing_target:
+                inferred_forecast_module = (
+                    _build_forecast_module_from_training_cfg(
+                        training_cfg
+                    )
                 )
-            else:
-                cfg.forecast_module = OmegaConf.merge(
-                    inferred_forecast_module,
-                    existing_forecast_module,
+                existing_forecast_module = cfg.get(
+                    "forecast_module"
                 )
+                if existing_forecast_module is None:
+                    cfg.forecast_module = (
+                        inferred_forecast_module
+                    )
+                else:
+                    cfg.forecast_module = OmegaConf.merge(
+                        inferred_forecast_module,
+                        existing_forecast_module,
+                    )
 
         _ensure_forecast_module_links(cfg)
 
-        if _should_replace_ckpt_path(cfg):
+        if explicit_training_run_dir:
+            if _should_replace_ckpt_from_training_run(
+                    cfg, training_run_dir,
+            ):
+                cfg.ckpt_path = str(
+                    training_run_dir / _TRAINING_CKPT_NAME
+                )
+        elif _should_replace_ckpt_path(cfg):
             cfg.ckpt_path = str(
                 training_run_dir / _TRAINING_CKPT_NAME
             )

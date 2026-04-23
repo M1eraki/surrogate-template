@@ -1,0 +1,73 @@
+#!/bin/env python
+# -*- coding: utf-8 -*-
+#
+# @author: Anonymous, anonymous@example.com
+#
+#    Copyright (C) 2026  Anonymous
+
+r'''Minimal timestep embedding utilities vendored from geoarches.'''
+
+import math
+
+import torch
+import torch.nn as nn
+
+
+__all__ = ["TimestepEmbedder"]
+
+
+class TimestepEmbedder(nn.Module):
+    r'''Embed scalar timesteps into vector representations.'''
+
+    def __init__(
+            self,
+            hidden_size: int,
+            frequency_embedding_size: int = 256,
+    ) -> None:
+        super().__init__()
+        self.mlp = nn.Sequential(
+            nn.Linear(frequency_embedding_size, hidden_size, bias=True),
+            nn.SiLU(),
+            nn.Linear(hidden_size, hidden_size, bias=True),
+        )
+        self.frequency_embedding_size = int(
+            frequency_embedding_size
+        )
+
+    @staticmethod
+    def timestep_embedding(
+            t: torch.Tensor,
+            dim: int,
+            max_period: int = 10000,
+    ) -> torch.Tensor:
+        r'''Create sinusoidal timestep embeddings.'''
+        half = dim // 2
+        freqs = torch.exp(
+            -math.log(max_period) * torch.arange(
+                start=0,
+                end=half,
+                dtype=torch.float32,
+                device=t.device,
+            ) / half
+        )
+        args = t[:, None].float() * freqs[None]
+        embedding = torch.cat(
+            [torch.cos(args), torch.sin(args)],
+            dim=-1,
+        )
+        if dim % 2:
+            embedding = torch.cat(
+                [embedding, torch.zeros_like(embedding[:, :1])],
+                dim=-1,
+            )
+        return embedding
+
+    def forward(
+            self,
+            t: torch.Tensor,
+    ) -> torch.Tensor:
+        r'''Embed the provided scalar timesteps.'''
+        t_freq = self.timestep_embedding(
+            t, self.frequency_embedding_size,
+        )
+        return self.mlp(t_freq)

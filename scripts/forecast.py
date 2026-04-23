@@ -15,6 +15,7 @@ process, pre-launch validation) and a local phase
 # System modules
 import logging
 import os
+from pathlib import Path
 from typing import Any, List, Tuple
 
 # External modules
@@ -22,7 +23,8 @@ import hydra
 import lightning.fabric
 import numpy as np
 import pandas as pd
-from omegaconf import DictConfig, ListConfig
+from hydra.core.hydra_config import HydraConfig
+from omegaconf import DictConfig, ListConfig, OmegaConf
 
 # Internal modules
 from MyModel.forecast.checkpoint import (
@@ -62,6 +64,27 @@ from MyModel.forecast.validation import (
 
 
 main_logger = logging.getLogger(__name__)
+
+
+def _write_resolved_config(
+        cfg: DictConfig,
+) -> None:
+    r'''Write the post-resolution forecast config next to Hydra outputs.'''
+    output_dir = Path(HydraConfig.get().runtime.output_dir)
+    hydra_dir = output_dir / "hydra"
+    hydra_dir.mkdir(parents=True, exist_ok=True)
+    resolved_cfg_path = hydra_dir / "resolved_config.yaml"
+    resolved_cfg = OmegaConf.create(
+        OmegaConf.to_container(cfg, resolve=True)
+    )
+    resolved_cfg_path.write_text(
+        OmegaConf.to_yaml(resolved_cfg, resolve=True),
+        encoding="utf-8",
+    )
+    main_logger.info(
+        "Resolved forecast config written to %s",
+        resolved_cfg_path,
+    )
 
 
 def _run_global_phase(
@@ -260,6 +283,7 @@ def _launch_forecast(cfg: DictConfig) -> None:
         ``trainer.precision``, and ``trainer.strategy``.
     '''
     cfg = resolve_forecast_config(cfg)
+    _write_resolved_config(cfg)
     forecast_configs, n_dp_workers = (
         _run_global_phase(cfg)
     )

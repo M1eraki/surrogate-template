@@ -30,11 +30,17 @@ TRUTH_DATA_PATH = Path("/net/libre/camelot/chaopeng.ji/data/more_level_val_data/
 MYMODEL_FORECAST_PATH = Path(
     "/cerea_raid/users/chaopeng.ji/workspace/GenWeaModel/MyModel/data/forecasts/det_forecast_001/forecast.zarr"
 )
+FLOW_MEAN_FORECAST_PATH = Path(
+    "/cerea_raid/users/chaopeng.ji/workspace/GenWeaModel/MyModel/data/forecasts/flow_forecast_003_ens10_mean/forecast.zarr"
+)
+FLOW_MEMBER0_FORECAST_PATH = Path(
+    "/cerea_raid/users/chaopeng.ji/workspace/GenWeaModel/MyModel/data/forecasts/flow_forecast_003_ens10_member0/forecast.zarr"
+)
 GEOARCHES_FORECAST_PATH = Path("/net/libre/camelot/chaopeng.ji/geoarches-32-64/geoarches/forecast_output_det.zarr")
 
 LEAD_STEP_HOURS = 6
 GEOARCHES_FIRST_LEAD_HOURS = 6
-ROW_LABELS = ["Truth", "MyModel det", "ArchWeather det"]
+ROW_LABELS = ["Truth", "XuanJi-Det", "XuanJi-EnsMean", "XuanJi-EnsMember0", "ArchWeather"]
 
 PRESET_STYLE = {
     ("geopotential", 500.0): {
@@ -71,7 +77,7 @@ PRESET_STYLE = {
 # ============================================================
 # User settings
 # ============================================================
-VAR_NAME = os.environ.get("PLOT_VAR_NAME", "2m_temperature")
+VAR_NAME = os.environ.get("PLOT_VAR_NAME", "geopotential")
 LEVEL_TEXT = os.environ.get("PLOT_LEVEL_VALUE", "500")
 LEVEL_VALUE = None if LEVEL_TEXT.strip().lower() in {"", "none", "surface"} else float(LEVEL_TEXT)
 START_TIME_INDEX = int(os.environ.get("PLOT_START_TIME_INDEX", "0"))
@@ -170,6 +176,35 @@ def _truth_field(
     return _to_lat_lon(da_truth.isel(time=int(truth_idx[0])))
 
 
+def _packed_forecast_field(
+    ds_forecast: xr.Dataset,
+    *,
+    var_name: str,
+    level_value: float | None,
+    start_index: int,
+    lead_hours: int,
+    dataset_label: str,
+) -> tuple[xr.DataArray, np.datetime64, np.datetime64]:
+    da = select_forecast_var(ds_forecast, var_name, level_value)
+    if start_index < 0 or start_index >= da.sizes["init_time"]:
+        raise IndexError(f"start_index={start_index} out of range for {dataset_label}.")
+
+    lead_coord_hours = (
+        pd.to_timedelta(da["lead_time"].values) / np.timedelta64(1, "h")
+    ).astype(np.int64)
+    matches = np.where(lead_coord_hours == int(lead_hours))[0]
+    if len(matches) != 1:
+        raise ValueError(
+            f"{dataset_label} does not contain lead_hours={lead_hours}. "
+            f"Available={lead_coord_hours.tolist()}"
+        )
+    lead_idx = int(matches[0])
+    init_time = pd.to_datetime(da["init_time"].values[start_index]).to_datetime64()
+    valid_time = (pd.to_datetime(init_time) + pd.Timedelta(hours=lead_hours)).to_datetime64()
+    field = _to_lat_lon(da.isel(init_time=start_index, lead_time=lead_idx))
+    return field, init_time, valid_time
+
+
 def _mymodel_field(
     ds_forecast: xr.Dataset,
     *,
@@ -178,24 +213,14 @@ def _mymodel_field(
     start_index: int,
     lead_hours: int,
 ) -> tuple[xr.DataArray, np.datetime64, np.datetime64]:
-    da = select_forecast_var(ds_forecast, var_name, level_value)
-    if start_index < 0 or start_index >= da.sizes["init_time"]:
-        raise IndexError(f"start_index={start_index} out of range for MyModel forecast.")
-
-    lead_coord_hours = (
-        pd.to_timedelta(da["lead_time"].values) / np.timedelta64(1, "h")
-    ).astype(np.int64)
-    matches = np.where(lead_coord_hours == int(lead_hours))[0]
-    if len(matches) != 1:
-        raise ValueError(
-            f"MyModel forecast does not contain lead_hours={lead_hours}. "
-            f"Available={lead_coord_hours.tolist()}"
-        )
-    lead_idx = int(matches[0])
-    init_time = pd.to_datetime(da["init_time"].values[start_index]).to_datetime64()
-    valid_time = (pd.to_datetime(init_time) + pd.Timedelta(hours=lead_hours)).to_datetime64()
-    field = _to_lat_lon(da.isel(init_time=start_index, lead_time=lead_idx))
-    return field, init_time, valid_time
+    return _packed_forecast_field(
+        ds_forecast,
+        var_name=var_name,
+        level_value=level_value,
+        start_index=start_index,
+        lead_hours=lead_hours,
+        dataset_label="XuanJi-Det forecast",
+    )
 
 
 def _geoarches_field(
@@ -276,13 +301,21 @@ def main() -> None:
     lead_hours_list = LEAD_HOURS
     style = _get_plot_style(VAR_NAME, LEVEL_VALUE)
 
-    for path in (TRUTH_DATA_PATH, MYMODEL_FORECAST_PATH, GEOARCHES_FORECAST_PATH):
+    for path in (
+        TRUTH_DATA_PATH,
+        MYMODEL_FORECAST_PATH,
+        FLOW_MEAN_FORECAST_PATH,
+        FLOW_MEMBER0_FORECAST_PATH,
+        GEOARCHES_FORECAST_PATH,
+    ):
         if not path.exists():
             raise FileNotFoundError(f"Required dataset not found: {path}")
 
     print("Loading datasets...")
     ds_truth = open_dataset_auto(TRUTH_DATA_PATH)
     ds_mymodel = open_dataset_auto(MYMODEL_FORECAST_PATH)
+    ds_flow_mean = open_dataset_auto(FLOW_MEAN_FORECAST_PATH)
+    ds_flow_member0 = open_dataset_auto(FLOW_MEMBER0_FORECAST_PATH)
     ds_geoarches = open_dataset_auto(GEOARCHES_FORECAST_PATH)
 
     nrows = len(ROW_LABELS)
@@ -320,6 +353,22 @@ def main() -> None:
             start_index=START_TIME_INDEX,
             lead_hours=lead_hours,
         )
+        flow_mean_field, _, _ = _packed_forecast_field(
+            ds_flow_mean,
+            var_name=VAR_NAME,
+            level_value=LEVEL_VALUE,
+            start_index=START_TIME_INDEX,
+            lead_hours=lead_hours,
+            dataset_label="XuanJi-EnsMean forecast",
+        )
+        flow_member0_field, _, _ = _packed_forecast_field(
+            ds_flow_member0,
+            var_name=VAR_NAME,
+            level_value=LEVEL_VALUE,
+            start_index=START_TIME_INDEX,
+            lead_hours=lead_hours,
+            dataset_label="XuanJi-EnsMember0 forecast",
+        )
         truth_field = _truth_field(
             ds_truth,
             var_name=VAR_NAME,
@@ -353,6 +402,20 @@ def main() -> None:
         )
         _plot_panel(
             map_axes[2][icol],
+            flow_mean_field,
+            style,
+            left_labels=icol == 0,
+            bottom_labels=False,
+        )
+        _plot_panel(
+            map_axes[3][icol],
+            flow_member0_field,
+            style,
+            left_labels=icol == 0,
+            bottom_labels=False,
+        )
+        _plot_panel(
+            map_axes[4][icol],
             geoarches_field,
             style,
             left_labels=icol == 0,
