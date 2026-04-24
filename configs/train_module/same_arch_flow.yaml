@@ -10,7 +10,7 @@ surface_level_index: 0
 lr: 3.0e-4
 min_lr: 1.0e-7
 warmup_steps: 50000
-warmup_init_lr: 1.0e-6
+warmup_init_lr: 3.0e-7
 total_steps: 300000
 weight_decay: 5.0e-2
 loss_pow: 2

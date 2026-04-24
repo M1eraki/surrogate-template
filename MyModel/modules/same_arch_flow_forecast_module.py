@@ -48,6 +48,7 @@ class SameArchFlowForecastModule(ForecastModule):
             level_count: int = 13,
             surface_level_index: int = 0,
             integration_steps: int = 25,
+            noise_std: float = 1.0,
             epsilon: float = 1e-8,
     ) -> None:
         super().__init__(
@@ -64,6 +65,11 @@ class SameArchFlowForecastModule(ForecastModule):
                 "integration_steps must be positive, got "
                 f"{integration_steps}."
             )
+        if noise_std < 0:
+            raise ValueError(
+                "noise_std must be non-negative, got "
+                f"{noise_std}."
+            )
 
         self.state_key = state_key
         self.level_var_indices = tuple(
@@ -75,6 +81,7 @@ class SameArchFlowForecastModule(ForecastModule):
         self.level_count = int(level_count)
         self.surface_level_index = int(surface_level_index)
         self.integration_steps = int(integration_steps)
+        self.noise_std = float(noise_std)
         self.epsilon = float(epsilon)
         self.condition_channels = expected_channel_count(
             level_var_indices=self.level_var_indices,
@@ -148,7 +155,7 @@ class SameArchFlowForecastModule(ForecastModule):
             device=cond_norm.device,
             dtype=cond_norm.dtype,
         )[:-1]
-        dynamics = torch.randn_like(cond_norm)
+        dynamics = self.noise_std * torch.randn_like(cond_norm)
 
         for t_value in time_grid:
             pseudo_time = torch.full(
