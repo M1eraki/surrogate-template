@@ -204,6 +204,7 @@ class BranchFusionTransformer(nn.Module):
             fusion_blocks: int = 16,
             branch_heads: int = 8,
             fusion_heads: int = 8,
+            fusion_hidden_features: int | None = None,
             n_embedding: int = 256,
             mult: int = 2,
             rope_max_l: int = 7,
@@ -219,9 +220,25 @@ class BranchFusionTransformer(nn.Module):
         self.surface_input_channels = int(surface_input_channels)
         self.surface_output_channels = int(surface_output_channels)
         self.branch_features = int(branch_features)
-        self.fusion_features = (
+        self.fusion_input_features = (
             (1 + self.n_level_variables) * self.branch_features
         )
+        self.fusion_features = (
+            self.fusion_input_features
+            if fusion_hidden_features is None
+            else int(fusion_hidden_features)
+        )
+        if self.fusion_features <= 0:
+            raise ValueError(
+                "fusion_hidden_features must be positive, got "
+                f"{self.fusion_features}."
+            )
+        if self.fusion_features % int(fusion_heads) != 0:
+            raise ValueError(
+                "fusion_hidden_features must be divisible by "
+                f"fusion_heads ({fusion_heads}), got "
+                f"{self.fusion_features}."
+            )
         self.n_embedding = int(n_embedding)
         self.use_time = bool(use_time)
 
@@ -248,6 +265,18 @@ class BranchFusionTransformer(nn.Module):
             )
             for _ in range(self.n_level_variables)
         ])
+        if self.fusion_features == self.fusion_input_features:
+            self.proj = nn.Identity()
+            self.deproj = nn.Identity()
+        else:
+            self.proj = nn.Linear(
+                self.fusion_input_features,
+                self.fusion_features,
+            )
+            self.deproj = nn.Linear(
+                self.fusion_features,
+                self.fusion_input_features,
+            )
         self.fusion_transformer = FusionTransformer(
             n_features=self.fusion_features,
             n_blocks=fusion_blocks,
@@ -357,10 +386,10 @@ class BranchFusionTransformer(nn.Module):
                 )
             level_tokens.append(tokens)
 
-        fused_tokens = self.fusion_transformer(
-            torch.cat([surface_tokens] + level_tokens, dim=-1),
-            embedding,
-        )
+        fused_tokens = torch.cat([surface_tokens] + level_tokens, dim=-1)
+        fused_tokens = self.proj(fused_tokens)
+        fused_tokens = self.fusion_transformer(fused_tokens, embedding)
+        fused_tokens = self.deproj(fused_tokens)
         fused_splits = torch.split(
             fused_tokens,
             self.branch_features,
@@ -394,6 +423,7 @@ class BranchFusionDetTransformer(nn.Module):
             fusion_blocks: int = 16,
             branch_heads: int = 8,
             fusion_heads: int = 8,
+            fusion_hidden_features: int | None = None,
             mult: int = 2,
             rope_max_l: int = 7,
             rope_alpha: float = 0.025,
@@ -432,6 +462,7 @@ class BranchFusionDetTransformer(nn.Module):
             fusion_blocks=fusion_blocks,
             branch_heads=branch_heads,
             fusion_heads=fusion_heads,
+            fusion_hidden_features=fusion_hidden_features,
             mult=mult,
             rope_max_l=rope_max_l,
             rope_alpha=rope_alpha,
@@ -477,6 +508,7 @@ class BranchFusionFlowTransformer(nn.Module):
             fusion_blocks: int = 16,
             branch_heads: int = 8,
             fusion_heads: int = 8,
+            fusion_hidden_features: int | None = None,
             mult: int = 2,
             rope_max_l: int = 7,
             rope_alpha: float = 0.025,
@@ -515,6 +547,7 @@ class BranchFusionFlowTransformer(nn.Module):
             fusion_blocks=fusion_blocks,
             branch_heads=branch_heads,
             fusion_heads=fusion_heads,
+            fusion_hidden_features=fusion_hidden_features,
             mult=mult,
             rope_max_l=rope_max_l,
             rope_alpha=rope_alpha,

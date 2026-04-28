@@ -568,6 +568,7 @@ class Transformer(torch.nn.Module):
                 TransformerBlock(
                     n_features=n_features,
                     n_heads=n_heads,
+                    n_embedding=n_embedding,
                     mult=mult,
                     rope_max_l=rope_max_l,
                     rope_alpha=rope_alpha,
@@ -578,6 +579,7 @@ class Transformer(torch.nn.Module):
         self.head = Head(
             n_features=n_features,
             n_output=n_output,
+            n_embedding=n_embedding,
         )
         if use_time:
             # Define embedding

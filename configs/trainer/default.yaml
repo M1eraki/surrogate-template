@@ -6,3 +6,5 @@ max_steps: 1_000_000
 benchmark: true
 deterministic: false
 default_root_dir: 'data/models/${exp_name}'
+gradient_clip_val: 1.0
+gradient_clip_algorithm: norm

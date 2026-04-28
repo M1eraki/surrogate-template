@@ -5,8 +5,9 @@ surface_variable_indices: [6, 7, 8, 9]
 level_count: 13
 
 branch_features: 192
-branch_blocks: 16
-fusion_blocks: 16
+branch_blocks: 8
+fusion_blocks: 8
+fusion_hidden_features: 768
 branch_heads: 8
 fusion_heads: 8
 mult: 2
