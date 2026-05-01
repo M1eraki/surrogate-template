@@ -41,6 +41,10 @@ class SameArchTrainModule(
             lat_weights_key: str = "lat_weights",
             latitude_dim: int = -1,
             loss_pow: int = 2,
+            loss_type: str = "lat_mse_simple",
+            level_variable_indices: Optional[Iterable[int]] = None,
+            surface_variable_indices: Optional[Iterable[int]] = None,
+            level_count: int = 13,
             **kwargs: Any,
     ) -> None:
         super().__init__(
@@ -54,5 +58,9 @@ class SameArchTrainModule(
             lat_weights_key=lat_weights_key,
             latitude_dim=latitude_dim,
             loss_pow=loss_pow,
+            loss_type=loss_type,
+            level_variable_indices=level_variable_indices,
+            surface_variable_indices=surface_variable_indices,
+            level_count=level_count,
             **kwargs,
         )

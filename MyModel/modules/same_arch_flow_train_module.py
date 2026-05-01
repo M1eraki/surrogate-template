@@ -57,6 +57,7 @@ class SameArchFlowTrainModule(TrainingModule):
             weight_decay: float = 5e-2,
             ema_rate: float = 0.9999,
             epsilon: float = 1e-8,
+            betas: tuple[float, float] = (0.9, 0.99),
     ) -> None:
         super().__init__(
             network=network,
@@ -68,6 +69,7 @@ class SameArchFlowTrainModule(TrainingModule):
             weight_decay=weight_decay,
             ema_rate=ema_rate,
             epsilon=epsilon,
+            betas=betas,
         )
         self.save_hyperparameters(
             ignore=["network", "pre_pipeline", "post_pipeline"]
@@ -286,7 +288,7 @@ class SameArchFlowTrainModule(TrainingModule):
                 },
             ],
             lr=self.lr,
-            betas=(0.9, 0.999),
+            betas=self.betas,
             eps=1e-8,
         )
 

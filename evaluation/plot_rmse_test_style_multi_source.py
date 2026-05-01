@@ -80,10 +80,11 @@ MODEL_ORDER = [
     "geoarches_det_001_forecast",
     "flow_forecast_003_ens10",
     "flow_forecast_003_ens10_member0",
-    "branch_det_forecast_001",
     "det_forecast_001",
 ]
 EXCLUDED_MODELS = {
+    "branch_det_forecast_001",
+    "branch_det_forecast_001_bf256_fh1024",
     "same_arch_det_32b_forecast",
 }
 BASELINE_MODEL = "geoarches_det_001_forecast"
@@ -91,14 +92,6 @@ MODEL_STYLES = {
     "det_forecast_001": {
         "color": "#1B9E77",
         "label": "XuanJi-Det",
-        "linestyle": "-.",
-        "marker": "o",
-        "linewidth": LINE_WIDTH,
-        "markersize": MARKER_SIZE,
-    },
-    "branch_det_forecast_001": {
-        "color": "#636003",
-        "label": "XuanJi-BranchDet",
         "linestyle": "-.",
         "marker": "o",
         "linewidth": LINE_WIDTH,
@@ -153,9 +146,7 @@ def _ordered_sources_from_summary(df: pd.DataFrame) -> list[str]:
         set(df["forecast_name"].dropna().astype(str).unique().tolist())
         - EXCLUDED_MODELS
     )
-    ordered = [src for src in MODEL_ORDER if src in available]
-    extras = sorted(available - set(ordered))
-    return ordered + extras
+    return [src for src in MODEL_ORDER if src in available]
 
 
 def _load_mymodel_summary(

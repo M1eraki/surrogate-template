@@ -1,6 +1,7 @@
 from __future__ import annotations
 
 import sys
+import shutil
 from pathlib import Path
 
 import numpy as np
@@ -25,7 +26,6 @@ FORECAST_SOURCES: dict[str, Path] = {
     "flow_forecast_003_ens10_member0": FORECAST_ROOT / "flow_forecast_003_ens10_member0" / "forecast.zarr",
     # "flow_forecast_003_ens10_50nint": FORECAST_ROOT / "flow_forecast_003_ens10_50nint_mean" / "forecast.zarr",
     # "flow_forecast_003_ens10_50nint_member0": FORECAST_ROOT / "flow_forecast_003_ens10_50nint_member0" / "forecast.zarr",
-    "branch_det_forecast_001": FORECAST_ROOT / "branch_det_forecast_001" / "forecast.zarr",
     "det_forecast_001": FORECAST_ROOT / "det_forecast_001" / "forecast.zarr",
 }
 
@@ -657,6 +657,117 @@ def lead_to_hours(lead_values: np.ndarray) -> np.ndarray:
     return np.asarray(pd.to_timedelta(arr) / np.timedelta64(1, "h"), dtype=np.int64)
 
 
+def _load_existing_metrics() -> xr.Dataset | None:
+    def _is_valid_existing_metrics(ds: xr.Dataset) -> bool:
+        required_data_vars = {"rmse", "acc"}
+        required_coords = {"forecast_name", "var_level", "lead_time"}
+        if not required_data_vars.issubset(ds.data_vars):
+            return False
+        if not required_coords.issubset(ds.coords):
+            return False
+        forecast_names = [str(value) for value in ds["forecast_name"].values]
+        if not forecast_names:
+            return False
+        return all(name and name.lower() not in {"none", "nan"} for name in forecast_names)
+
+    def _load_existing_metrics_from_summary() -> xr.Dataset | None:
+        if not OUTPUT_SUMMARY_CSV.exists():
+            return None
+        df = pd.read_csv(OUTPUT_SUMMARY_CSV)
+        required = {"forecast_name", "var_level", "lead_time", "rmse", "acc"}
+        missing = required - set(df.columns)
+        if missing:
+            print(f"Existing summary csv cannot be reused; missing columns: {sorted(missing)}")
+            return None
+        df = df[["forecast_name", "var_level", "lead_time", "rmse", "acc"]].copy()
+        df["forecast_name"] = df["forecast_name"].astype(str)
+        df["var_level"] = df["var_level"].astype(str)
+        df["lead_time"] = pd.to_timedelta(df["lead_time"])
+        df["rmse"] = pd.to_numeric(df["rmse"], errors="coerce")
+        df["acc"] = pd.to_numeric(df["acc"], errors="coerce")
+        df = (
+            df.groupby(["forecast_name", "var_level", "lead_time"], as_index=False)[["rmse", "acc"]]
+            .mean()
+            .sort_values(["forecast_name", "var_level", "lead_time"])
+            .reset_index(drop=True)
+        )
+        print(f"Reusing existing metrics from summary CSV: {OUTPUT_SUMMARY_CSV}")
+        return df.set_index(["forecast_name", "var_level", "lead_time"]).to_xarray()
+
+    if not OUTPUT_METRICS_ZARR.exists():
+        return _load_existing_metrics_from_summary()
+
+    try:
+        ds_existing = xr.open_zarr(OUTPUT_METRICS_ZARR, consolidated=True)
+    except Exception:
+        try:
+            ds_existing = xr.open_zarr(OUTPUT_METRICS_ZARR, consolidated=False)
+        except Exception as exc:
+            print(f"Existing metrics zarr cannot be opened, falling back to summary CSV: {exc}")
+            return _load_existing_metrics_from_summary()
+    try:
+        ds_loaded = ds_existing.load()
+    except Exception as exc:
+        ds_existing.close()
+        print(f"Existing metrics zarr cannot be loaded, falling back to summary CSV: {exc}")
+        return _load_existing_metrics_from_summary()
+    ds_existing.close()
+    if not _is_valid_existing_metrics(ds_loaded):
+        print("Existing metrics zarr is incomplete, falling back to summary CSV.")
+        return _load_existing_metrics_from_summary()
+    return ds_loaded
+
+
+def _normalize_metrics_dataset_for_zarr(out_ds: xr.Dataset) -> xr.Dataset:
+    out_ds = out_ds.copy()
+    for coord_name in ("forecast_name", "var_level"):
+        if coord_name in out_ds.coords:
+            coord_values = np.asarray(
+                [str(value) for value in out_ds[coord_name].values],
+                dtype=str,
+            )
+            out_ds = out_ds.assign_coords({coord_name: coord_values})
+    return out_ds
+
+
+def _save_metrics_dataset(
+    out_ds: xr.Dataset,
+    *,
+    write_zarr: bool = True,
+) -> None:
+    out_ds.attrs.update(
+        {
+            "summary_note": (
+                "Existing forecast_name entries are reused when present; "
+                "only missing configured forecast sources are recomputed."
+            ),
+        }
+    )
+    OUTPUT_DIR.mkdir(parents=True, exist_ok=True)
+    out_ds = _normalize_metrics_dataset_for_zarr(out_ds)
+    if write_zarr:
+        tmp_zarr = OUTPUT_METRICS_ZARR.with_name(OUTPUT_METRICS_ZARR.name + ".tmp")
+        if tmp_zarr.exists():
+            shutil.rmtree(tmp_zarr)
+        out_ds.to_zarr(tmp_zarr, consolidated=True)
+        if OUTPUT_METRICS_ZARR.exists():
+            shutil.rmtree(OUTPUT_METRICS_ZARR)
+        tmp_zarr.rename(OUTPUT_METRICS_ZARR)
+
+    summary = out_ds.to_dataframe().reset_index()
+    summary = summary.dropna(subset=["rmse", "acc"], how="all").reset_index(drop=True)
+    summary["lead_time_hours"] = lead_to_hours(summary["lead_time"].to_numpy())
+    summary = summary[["forecast_name", "var_level", "lead_time", "lead_time_hours", "acc", "rmse"]]
+    summary.to_csv(OUTPUT_SUMMARY_CSV, index=False)
+
+    print(summary)
+    if write_zarr:
+        print(f"\nSaved metrics zarr: {OUTPUT_METRICS_ZARR}")
+    else:
+        print(f"\nReused metrics zarr without rewriting: {OUTPUT_METRICS_ZARR}")
+    print(f"Saved metrics summary CSV: {OUTPUT_SUMMARY_CSV}")
+
+
 def main() -> None:
     if not TRUTH_DATA_PATH.exists():
         raise FileNotFoundError(f"Truth data not found: {TRUTH_DATA_PATH}")
@@ -678,12 +789,31 @@ def main() -> None:
         source_name: get_forecast_eval_specs(source_name, ds_forecast)
         for source_name, ds_forecast in forecast_datasets.items()
     }
+    forecast_name_order = [
+        str(spec["forecast_name"])
+        for source_name in forecast_datasets
+        for spec in forecast_eval_specs[source_name]
+    ]
+    existing_metrics = _load_existing_metrics()
+    existing_forecast_names = set()
+    if existing_metrics is not None and "forecast_name" in existing_metrics.coords:
+        existing_forecast_names = {
+            str(name) for name in existing_metrics["forecast_name"].values
+        }
+    pending_forecast_names = set(forecast_name_order) - existing_forecast_names
+    if existing_forecast_names:
+        reused_names = [
+            name for name in forecast_name_order
+            if name in existing_forecast_names
+        ]
+        print(f"Reusing existing metrics for: {reused_names}")
+    if pending_forecast_names:
+        print(f"Computing missing metrics for: {sorted(pending_forecast_names)}")
+    else:
+        print("All configured forecast sources already have metrics; no recomputation needed.")
+
     lat_name = "latitude" if "latitude" in ds_truth["truth"].dims else "lat"
     lat_weights = get_lat_weights_aligned(ds_truth["truth"][lat_name])
-    alignment_by_source = {
-        source_name: build_alignment_plan(ds_truth, ds_clim, ds_forecast)
-        for source_name, ds_forecast in forecast_datasets.items()
-    }
 
     source_targets = {
         source_name: build_all_targets(ds_forecast)
@@ -693,14 +823,34 @@ def main() -> None:
     if not targets:
         raise RuntimeError("No common targets found across forecast datasets.")
     grouped_targets = _group_targets_by_var(targets)
+    target_var_levels = [
+        var_level_name(var_name, level_value)
+        for var_name, level_value in targets
+    ]
+
+    pending_forecast_eval_specs = {
+        source_name: [
+            spec for spec in specs
+            if str(spec["forecast_name"]) in pending_forecast_names
+        ]
+        for source_name, specs in forecast_eval_specs.items()
+    }
+    pending_forecast_eval_specs = {
+        source_name: specs
+        for source_name, specs in pending_forecast_eval_specs.items()
+        if specs
+    }
+    pending_forecast_datasets = {
+        source_name: forecast_datasets[source_name]
+        for source_name in pending_forecast_eval_specs
+    }
+    alignment_by_source = {
+        source_name: build_alignment_plan(ds_truth, ds_clim, ds_forecast)
+        for source_name, ds_forecast in pending_forecast_datasets.items()
+    }
 
     rmse_by_forecast_name: dict[str, list[xr.DataArray]] = {}
     acc_by_forecast_name: dict[str, list[xr.DataArray]] = {}
-    forecast_name_order = [
-        str(spec["forecast_name"])
-        for source_name in forecast_datasets
-        for spec in forecast_eval_specs[source_name]
-    ]
     total_targets = len(targets)
     processed_targets = 0
     target_iter = tqdm(
@@ -709,6 +859,7 @@ def main() -> None:
         desc="variable",
         position=0,
         mininterval=TQDM_MININTERVAL,
+        disable=not pending_forecast_datasets,
     )
     for var_name, level_values in target_iter:
         target_iter.set_postfix_str(var_name)
@@ -727,11 +878,11 @@ def main() -> None:
         ]
         processed_targets += len(level_indices)
 
-        for source_name, ds_forecast in forecast_datasets.items():
+        for source_name, ds_forecast in pending_forecast_datasets.items():
             prepared_forecast_variants = _prepare_forecast_variants_for_var(
                 ds_forecast,
                 var_name,
-                forecast_eval_specs[source_name],
+                pending_forecast_eval_specs[source_name],
             )
             for prepared_forecast in prepared_forecast_variants:
                 forecast_name = str(prepared_forecast["forecast_name"])
@@ -787,8 +938,7 @@ def main() -> None:
                         acc_da.expand_dims(var_level=[var_level])
                     )
 
-    rmse_source_arrays: list[xr.DataArray] = []
-    acc_source_arrays: list[xr.DataArray] = []
+    new_source_datasets: list[xr.Dataset] = []
     for forecast_name in forecast_name_order:
         source_rmse_list = rmse_by_forecast_name.get(forecast_name, [])
         source_acc_list = acc_by_forecast_name.get(forecast_name, [])
@@ -800,15 +950,47 @@ def main() -> None:
         source_acc = xr.concat(source_acc_list, dim="var_level").expand_dims(
             forecast_name=[forecast_name]
         )
-        rmse_source_arrays.append(source_rmse)
-        acc_source_arrays.append(source_acc)
+        new_source_datasets.append(
+            xr.Dataset({"rmse": source_rmse, "acc": source_acc})
+        )
 
-    if not rmse_source_arrays:
-        raise RuntimeError("No metrics computed. Check TARGETS and forecast sources.")
+    combined_datasets: list[xr.Dataset] = []
+    if existing_metrics is not None:
+        keep_existing_names = [
+            name for name in forecast_name_order
+            if name in existing_forecast_names
+        ]
+        if keep_existing_names:
+            existing_subset = existing_metrics.sel(
+                forecast_name=keep_existing_names
+            )
+            existing_var_levels = {
+                str(var_level)
+                for var_level in existing_subset["var_level"].values
+            }
+            keep_var_levels = [
+                var_level for var_level in target_var_levels
+                if var_level in existing_var_levels
+            ]
+            if keep_var_levels:
+                existing_subset = existing_subset.sel(
+                    var_level=keep_var_levels
+                )
+            combined_datasets.append(existing_subset)
+    combined_datasets.extend(new_source_datasets)
 
-    rmse_all = xr.concat(rmse_source_arrays, dim="forecast_name")
-    acc_all = xr.concat(acc_source_arrays, dim="forecast_name")
-    out_ds = xr.Dataset({"rmse": rmse_all, "acc": acc_all})
+    if not combined_datasets:
+        raise RuntimeError(
+            "No metrics available. Check TARGETS, forecast sources, "
+            "and existing metrics output."
+        )
+
+    out_ds = xr.concat(combined_datasets, dim="forecast_name")
+    available_order = [
+        name for name in forecast_name_order
+        if name in {str(v) for v in out_ds["forecast_name"].values}
+    ]
+    out_ds = out_ds.sel(forecast_name=available_order)
     out_ds.attrs.update(
         {
             "method": "mymodel_test_style_acc_rmse_multi_source",
@@ -831,22 +1013,15 @@ def main() -> None:
         }
     )
 
-    if OUTPUT_METRICS_ZARR.exists():
-        import shutil
+    if not new_source_datasets:
+        print(f"Reused metrics zarr without rewriting: {OUTPUT_METRICS_ZARR}")
+        print(f"Existing metrics summary CSV: {OUTPUT_SUMMARY_CSV}")
+        return
 
-        shutil.rmtree(OUTPUT_METRICS_ZARR)
-    OUTPUT_DIR.mkdir(parents=True, exist_ok=True)
-    out_ds.to_zarr(OUTPUT_METRICS_ZARR, consolidated=True)
-
-    summary = out_ds.to_dataframe().reset_index()
-    summary = summary.dropna(subset=["rmse", "acc"], how="all").reset_index(drop=True)
-    summary["lead_time_hours"] = lead_to_hours(summary["lead_time"].to_numpy())
-    summary = summary[["forecast_name", "var_level", "lead_time", "lead_time_hours", "acc", "rmse"]]
-    summary.to_csv(OUTPUT_SUMMARY_CSV, index=False)
-
-    print(summary)
-    print(f"\nSaved metrics zarr: {OUTPUT_METRICS_ZARR}")
-    print(f"Saved metrics summary CSV: {OUTPUT_SUMMARY_CSV}")
+    _save_metrics_dataset(
+        out_ds,
+        write_zarr=True,
+    )
 
 
 if __name__ == "__main__":

@@ -48,6 +48,7 @@ class TrainingModule(pl.LightningModule):
             weight_decay: float = 0.0,
             ema_rate: float = 0.9999,
             epsilon: float = 1e-8,
+            betas: tuple[float, float] = (0.9, 0.99),
     ):
         r'''
         Initialize the training module.
@@ -74,6 +75,8 @@ class TrainingModule(pl.LightningModule):
         epsilon : float, optional
             Epsilon value for numerical stability in optimizers,
             by default 1e-8.
+        betas : tuple[float, float], optional
+            AdamW beta coefficients, by default (0.9, 0.99).
         '''
         super().__init__()
         # Network definitions
@@ -97,6 +100,10 @@ class TrainingModule(pl.LightningModule):
         self.lr_warmup_steps = lr_warmup_steps
         self.total_steps = total_steps
         self.weight_decay = weight_decay
+        self.betas = (
+            float(betas[0]),
+            float(betas[1]),
+        )
 
         self.epsilon = epsilon
 
@@ -273,7 +280,7 @@ class TrainingModule(pl.LightningModule):
         optimizer = torch.optim.AdamW([
             {"params": wd_params, "weight_decay": self.weight_decay},
             {"params": nowd_params, "weight_decay": 0.0}
-        ], lr=self.lr, betas=(0.9, 0.99))
+        ], lr=self.lr, betas=self.betas)
         remaining_steps = self.total_steps - self.lr_warmup_steps
         if self.lr_warmup_steps > 0 and remaining_steps > 0:
             warmup_scheduler = torch.optim.lr_scheduler.LinearLR(

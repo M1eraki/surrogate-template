@@ -7,6 +7,7 @@ latitude_dim: -1
 loss_pow: 2
 
 lr: 3.0e-4
+betas: [0.9, 0.99]
 lr_warmup_steps: 50000
 total_steps: 300000
 weight_decay: 5.0e-2

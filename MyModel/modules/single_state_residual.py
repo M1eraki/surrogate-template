@@ -76,6 +76,10 @@ class SingleStateResidualTrainingModule(TrainingModule):
             lat_weights_key: str = "lat_weights",
             latitude_dim: int = -1,
             loss_pow: int = 2,
+            loss_type: str = "lat_mse_simple",
+            level_variable_indices: Optional[Iterable[int]] = None,
+            surface_variable_indices: Optional[Iterable[int]] = None,
+            level_count: int = 13,
             **kwargs: Any,
     ) -> None:
         super().__init__(
@@ -90,6 +94,38 @@ class SingleStateResidualTrainingModule(TrainingModule):
         )
         self.latitude_dim = int(latitude_dim)
         self.loss_pow = int(loss_pow)
+        self.loss_type = str(loss_type).strip().lower()
+        self.level_variable_indices = tuple(
+            int(idx) for idx in (level_variable_indices or ())
+        )
+        self.surface_variable_indices = tuple(
+            int(idx) for idx in (surface_variable_indices or ())
+        )
+        self.level_count = int(level_count)
+        valid_loss_types = {
+            "lat_mse_simple",
+            "lat_mse_split_level_surface",
+        }
+        if self.loss_type not in valid_loss_types:
+            raise ValueError(
+                f"Unsupported loss_type={loss_type!r}. "
+                f"Choose from {sorted(valid_loss_types)}."
+            )
+        if self.loss_type == "lat_mse_split_level_surface":
+            if not self.level_variable_indices:
+                raise ValueError(
+                    "level_variable_indices must be configured when "
+                    "loss_type='lat_mse_split_level_surface'."
+                )
+            if not self.surface_variable_indices:
+                raise ValueError(
+                    "surface_variable_indices must be configured when "
+                    "loss_type='lat_mse_split_level_surface'."
+                )
+            if self.level_count <= 0:
+                raise ValueError(
+                    f"level_count must be positive, got {self.level_count}."
+                )
         loaded_weights = _load_lat_weights(
             lat_weights=lat_weights,
             lat_weights_path=lat_weights_path,
@@ -125,6 +161,93 @@ class SingleStateResidualTrainingModule(TrainingModule):
             while weights.ndim < error.ndim:
                 weights = weights.unsqueeze(0)
         return (error * weights).mean()
+
+    def _split_level_surface_error(
+            self,
+            error: torch.Tensor,
+    ) -> tuple[torch.Tensor, torch.Tensor]:
+        r'''Split flattened residual error into level and surface groups.'''
+        level_channels = len(self.level_variable_indices) * self.level_count
+        surface_channels = len(self.surface_variable_indices)
+        expected_channels = level_channels + surface_channels
+        if error.ndim < 3:
+            raise ValueError(
+                "Expected residual error with channel dimension, got "
+                f"shape {tuple(error.shape)}."
+            )
+        if error.size(1) != expected_channels:
+            raise ValueError(
+                "Residual channel count does not match split loss config: "
+                f"got {error.size(1)}, expected {expected_channels} "
+                f"({level_channels} level + {surface_channels} surface)."
+            )
+        level_error = error[:, :level_channels]
+        surface_error = error[:, level_channels:]
+        return level_error, surface_error
+
+    def _estimate_residual_loss(
+            self,
+            error: torch.Tensor,
+    ) -> dict[str, torch.Tensor]:
+        r'''Estimate total loss and optional level/surface components.'''
+        if self.loss_type == "lat_mse_simple":
+            loss = self._weight_error(error)
+            return {"loss": loss}
+
+        if self.loss_type == "lat_mse_split_level_surface":
+            level_error, surface_error = self._split_level_surface_error(
+                error
+            )
+            level_loss = self._weight_error(level_error)
+            surface_loss = self._weight_error(surface_error)
+            total_loss = level_loss + surface_loss
+            return {
+                "loss": total_loss,
+                "level_loss": level_loss,
+                "surface_loss": surface_loss,
+            }
+
+        raise RuntimeError(f"Unexpected loss_type={self.loss_type!r}.")
+
+    def _log_residual_losses(
+            self,
+            losses: dict[str, torch.Tensor],
+            prefix: str,
+            batch_size: int,
+    ) -> None:
+        r'''Log total and split residual losses.'''
+        common_kwargs = {
+            "on_step": (prefix == "train"),
+            "on_epoch": True,
+            "sync_dist": True,
+            "batch_size": batch_size,
+        }
+        self.log(
+            f"{prefix}/loss",
+            losses["loss"],
+            prog_bar=(prefix != "train"),
+            **common_kwargs,
+        )
+        if "level_loss" not in losses or "surface_loss" not in losses:
+            return
+        self.log(
+            f"{prefix}/loss_total",
+            losses["loss"],
+            prog_bar=False,
+            **common_kwargs,
+        )
+        self.log(
+            f"{prefix}/loss_level",
+            losses["level_loss"],
+            prog_bar=(prefix != "train"),
+            **common_kwargs,
+        )
+        self.log(
+            f"{prefix}/loss_surface",
+            losses["surface_loss"],
+            prog_bar=(prefix != "train"),
+            **common_kwargs,
+        )
 
     def estimate_loss(
             self,
@@ -162,17 +285,13 @@ class SingleStateResidualTrainingModule(TrainingModule):
         error = (prediction - latent_target).abs().pow(
             self.loss_pow
         )
-        loss = self._weight_error(error)
-        self.log(
-            f"{prefix}/loss",
-            loss,
-            on_step=(prefix == "train"),
-            on_epoch=True,
-            prog_bar=(prefix != "train"),
-            sync_dist=True,
+        losses = self._estimate_residual_loss(error)
+        self._log_residual_losses(
+            losses=losses,
+            prefix=prefix,
             batch_size=state.size(0),
         )
-        return {"loss": loss}
+        return losses
 
 
 class SingleStateResidualForecastModule(ForecastModule):
