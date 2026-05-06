@@ -30,17 +30,16 @@ TARGET_SPECS = [
     ("u_component_of_wind@250", "U250"),
     ("geopotential@500", "Z500"),
 ]
-PLOT_LEAD_DAYS = [1, 3, 5, 7]
+PLOT_LEAD_DAYS = [3, 5, 7, 10]
 
-BASE_FONT_SIZE = 22
-AXIS_LABEL_FONT_SIZE = 24
-TITLE_FONT_SIZE = 24
+BASE_FONT_SIZE = 28
+AXIS_LABEL_FONT_SIZE = 28
+TITLE_FONT_SIZE = 28
 LEGEND_FONT_SIZE = 20
-LINE_WIDTH = 3.0
-FIGSIZE = (52, 18)
+LINE_WIDTH = 4.0
+FIGSIZE = (58, 20)
 DPI = 220
 GRID_ALPHA = 0.25
-LOG_EPS = 1e-12
 
 
 plt.rcParams.update(
@@ -131,6 +130,7 @@ def main() -> None:
 
     rank_x = np.asarray(cache["rank_normalized"], dtype=np.float64)
     rankhist = np.asarray(cache["rankhist"], dtype=np.float64)
+    uniform_frequency = 1.0 / float(np.asarray(cache["rank_bins"]).shape[0])
 
     nrows = len(lead_indices)
     ncols = len(target_indices)
@@ -150,12 +150,12 @@ def main() -> None:
             values = rankhist[target_idx, lead_idx]
             ax.plot(
                 rank_x,
-                np.log(np.clip(values, LOG_EPS, None)),
+                values,
                 color="#6A3D9A",
                 lw=LINE_WIDTH,
             )
             ax.grid(True, which="major", ls="--", alpha=GRID_ALPHA)
-            ax.axhline(0.0, color="black", lw=1.1, alpha=0.4)
+            ax.axhline(uniform_frequency, color="black", lw=1.1, alpha=0.4)
             ax.set_xlim(0.0, 1.0)
             ax.set_xticks([0.0, 0.5, 1.0])
             if row == 0:
@@ -165,7 +165,7 @@ def main() -> None:
             if row == nrows - 1:
                 ax.set_xlabel("Rank (normalized)")
 
-    fig.supylabel("log(Frequency)")
+    fig.supylabel("Frequency")
     fig.suptitle(
         f"Flow Forecast Rank Histogram (n={int(cache['nmembers'][0])} members)",
         y=0.995,

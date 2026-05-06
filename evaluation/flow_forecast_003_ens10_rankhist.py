@@ -258,7 +258,7 @@ def compute_rankhist_for_target(
         raw_counts[ilead] = counts
         total_counts[ilead] = nvalid_total
         if nvalid_total > 0:
-            rankhist[ilead] = counts / max(counts.sum(), EPS) * nbins
+            rankhist[ilead] = counts / max(counts.sum(), EPS)
 
     return {
         "lead_values": lead_values,

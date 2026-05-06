@@ -13,11 +13,15 @@ import logging
 # Internal modules
 from .dataset import TrainDataset
 from .data_module import TrainDataModule
+from .geoarches_flow_data_module import GeoArchesFlowDataModule
+from .geoarches_flow_dataset import GeoArchesFlowDataset
 
 
 main_logger = logging.getLogger(__name__)
 
 __all__ = [
+    "GeoArchesFlowDataModule",
+    "GeoArchesFlowDataset",
     "TrainDataset",
     "TrainDataModule",
 ]

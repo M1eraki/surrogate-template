@@ -11,9 +11,9 @@ from dask.diagnostics import ProgressBar
 REPO_ROOT = Path(__file__).resolve().parents[1]
 FORECAST_ROOT = REPO_ROOT / "data/forecasts"
 
-DEFAULT_SOURCE_PATH = FORECAST_ROOT / "flow_forecast_003_ens10" / "forecast.zarr"
-DEFAULT_MEAN_OUTPUT_PATH = FORECAST_ROOT / "flow_forecast_003_ens10_mean" / "forecast.zarr"
-DEFAULT_MEMBER0_OUTPUT_PATH = FORECAST_ROOT / "flow_forecast_003_ens10_member0" / "forecast.zarr"
+DEFAULT_SOURCE_PATH = FORECAST_ROOT / "flow_forecast_003_ens10_noise05" / "forecast.zarr"
+DEFAULT_MEAN_OUTPUT_PATH = FORECAST_ROOT / "flow_forecast_003_ens10_noise05_mean" / "forecast.zarr"
+DEFAULT_MEMBER0_OUTPUT_PATH = FORECAST_ROOT / "flow_forecast_003_ens10_noise05_member0" / "forecast.zarr"
 
 ENSEMBLE_DIM_NAMES = ("ensemble", "member")
 DEFAULT_INIT_TIME_CHUNK = 64

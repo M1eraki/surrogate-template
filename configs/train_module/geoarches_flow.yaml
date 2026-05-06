@@ -1,0 +1,33 @@
+_target_: MyModel.modules.GeoArchesFlowTrainModule
+
+state_key: ${data.state_variables.0}
+pred_state_key: pred_state
+stats_path: ${data.stats_path}
+time_key: time
+time_units: ${data.time_units}
+time_calendar: ${data.time_calendar}
+use_time_cond: true
+use_prev: false
+cond_dim: ${network.cond_dim}
+
+level_variable_indices: [0, 1, 2, 3, 4, 5]
+surface_variable_indices: [6, 7, 8, 9]
+level_count: 13
+surface_level_index: 0
+loss_pow: 2
+use_weatherbench_lat_coeffs: true
+
+num_train_timesteps: 1000
+scheduler: flow
+prediction_type: sample
+conditional: det
+learn_residual: pred
+sd3_timestep_sampling: true
+
+lr: 3.0e-4
+betas: [0.9, 0.98]
+lr_warmup_steps: 5000
+total_steps: 300000
+weight_decay: 1.0e-2
+ema_rate: 0.98
+epsilon: 1.0e-8

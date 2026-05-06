@@ -147,8 +147,8 @@ def main() -> None:
                 metric_values[itarget],
                 color=color,
                 lw=LINE_WIDTH,
-                marker="o",
-                ms=MARKER_SIZE,
+                # marker="o",
+                # ms=MARKER_SIZE,
             )
             ax.grid(True, which="major", ls="--", alpha=GRID_ALPHA)
             ax.set_xlim(0.0, 10.0)

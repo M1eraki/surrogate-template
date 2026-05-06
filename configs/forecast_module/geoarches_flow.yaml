@@ -1,0 +1,68 @@
+_target_: MyModel.modules.GeoArchesFlowForecastModule
+
+det_ckpt_paths:
+  - data/models/geoarches_det_001/best.ckpt
+  - data/models/geoarches_det_002/best.ckpt
+  - data/models/geoarches_det_003/best.ckpt
+  - data/models/geoarches_det_004/best.ckpt
+det_load_ema: true
+
+det_network:
+  _target_: MyModel.networks.GeoArchesDetNetwork
+  img_size: [13, 64, 32]
+  tensor_size: [8, 32, 16]
+  emb_dim: 192
+  out_emb_dim: 384
+  cond_dim: 256
+  num_heads: [6, 12, 12, 6]
+  patch_size: [2, 2, 2]
+  surface_ch: 4
+  level_ch: 6
+  n_concatenated_states: 0
+  final_interpolation: false
+  use_constant_masks: true
+  constant_masks_path: /net/libre/camelot/chaopeng.ji/geoarches-32-64/geoarches/geoarches/stats/archesweather_constant_masks.pt
+  window_size_stage1: [1, 32, 16]
+  window_size_stage2: [1, 16, 8]
+  window_size_stage3: [1, 16, 8]
+  window_size_stage4: [1, 32, 16]
+  use_shift: false
+  droppath_coeff: 0.2
+  dropout: 0.0
+  depth_multiplier: 2
+  use_skip: true
+  first_interaction_layer: linear
+  gradient_checkpointing: false
+  axis_attn: true
+  mlp_layer: swiglu
+  mlp_ratio: 4.0
+  spatial_pos_encoding: earth_bias
+  rope_max_l: 7
+  rope_alpha: 0.025
+  raw_spatial_size: [32, 64]
+
+state_key: ${data.state_variables.0}
+stats_path: ${data.stats_path}
+time_key: time
+time_units: ${data.time_units}
+time_calendar: ${data.time_calendar}
+use_time_cond: true
+use_prev: false
+cond_dim: ${network.cond_dim}
+
+level_variable_indices: [0, 1, 2, 3, 4, 5]
+surface_variable_indices: [6, 7, 8, 9]
+level_count: 13
+surface_level_index: 0
+loss_pow: 2
+use_weatherbench_lat_coeffs: true
+
+num_train_timesteps: 1000
+scheduler: flow
+prediction_type: sample
+conditional: det
+learn_residual: pred
+sd3_timestep_sampling: true
+integration_steps: 25
+noise_std: 1.0
+s_churn: 0.0

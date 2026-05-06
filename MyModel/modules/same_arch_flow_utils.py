@@ -218,7 +218,9 @@ def channels_to_truth(
     offset = 0
     if level_var_indices:
         n_level_channels = len(level_var_indices) * level_count
-        level_tensor = channels[:, offset:offset + n_level_channels]
+        level_tensor = channels[:, offset:offset + n_level_channels].to(
+            dtype=out_truth.dtype,
+        )
         level_tensor = level_tensor.reshape(
             channels.size(0),
             len(level_var_indices),
@@ -233,7 +235,7 @@ def channels_to_truth(
             surface_var_indices,
             surface_level_index,
             ...,
-        ] = channels[:, offset:, ...]
+        ] = channels[:, offset:, ...].to(dtype=out_truth.dtype)
     return out_truth
 
 

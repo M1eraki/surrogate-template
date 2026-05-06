@@ -24,9 +24,12 @@ FORECAST_SOURCES: dict[str, Path] = {
     "geoarches_det_001_forecast": FORECAST_ROOT / "geoarches_det_001_forecast" / "forecast.zarr",
     "flow_forecast_003_ens10": FORECAST_ROOT / "flow_forecast_003_ens10_mean" / "forecast.zarr",
     "flow_forecast_003_ens10_member0": FORECAST_ROOT / "flow_forecast_003_ens10_member0" / "forecast.zarr",
+    "flow_forecast_003_ens10_noise05": FORECAST_ROOT / "flow_forecast_003_ens10_noise05_mean" / "forecast.zarr",
+    "flow_forecast_003_ens10_noise05_member0": FORECAST_ROOT / "flow_forecast_003_ens10_noise05_member0" / "forecast.zarr",
     # "flow_forecast_003_ens10_50nint": FORECAST_ROOT / "flow_forecast_003_ens10_50nint_mean" / "forecast.zarr",
     # "flow_forecast_003_ens10_50nint_member0": FORECAST_ROOT / "flow_forecast_003_ens10_50nint_member0" / "forecast.zarr",
     "det_forecast_001": FORECAST_ROOT / "det_forecast_001" / "forecast.zarr",
+    "det_forecast_002": FORECAST_ROOT / "det_forecast_002" / "forecast.zarr",
 }
 
 # These forecast sources are all deterministic at evaluation time.

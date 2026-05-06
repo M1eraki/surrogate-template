@@ -77,7 +77,6 @@ MODEL_STYLES = {
     "flow_mean": {"label": "XuanJi-EnsMean", "color": "#6A3D9A", "lw": 4.0, "linestyle": "--"},
     "flow_member0": {"label": "XuanJi-EnsMember0", "color": "#E7298A", "lw": 4.0, "linestyle": ":"},
     "geoarches_det": {"label": "ArchWeather (Tobias template)", "color": "#D95F02", "lw": 4.0, "linestyle": "-"},
-    "geoarches": {"label": "ArchWeather", "color": "#18B7BC", "lw": 4.0, "linestyle": "-"},
 }
 
 
@@ -359,14 +358,21 @@ def compute_spectral_cache() -> dict[str, np.ndarray]:
             level_value,
             dataset_label="geoarches_det_001_forecast",
         ).isel(lead_time=selected_mymodel_leads)
-        geoarches_block = select_geoarches_block(ds_geoarches, var_name, level_value).isel(lead_time=selected_geoarches_leads)
+        if "geoarches" in model_keys:
+            geoarches_block = select_geoarches_block(ds_geoarches, var_name, level_value).isel(lead_time=selected_geoarches_leads)
+        else:
+            geoarches_block = None
 
         truth_np, truth_lat = _load_truth_numpy(truth_block)
         mymodel_np, mymodel_lat = _load_forecast_numpy(mymodel_block, time_dim="init_time")
         flow_mean_np, flow_mean_lat = _load_forecast_numpy(flow_mean_block, time_dim="init_time")
         flow_member0_np, flow_member0_lat = _load_forecast_numpy(flow_member0_block, time_dim="init_time")
         geoarches_det_np, geoarches_det_lat = _load_forecast_numpy(geoarches_det_block, time_dim="init_time")
-        geoarches_np, geoarches_lat = _load_geoarches_raw_numpy(geoarches_block, time_dim="start_time")
+        if geoarches_block is not None:
+            geoarches_np, geoarches_lat = _load_geoarches_raw_numpy(geoarches_block, time_dim="start_time")
+        else:
+            geoarches_np = None
+            geoarches_lat = None
 
         target_truth_power_by_model: list[np.ndarray] = []
         target_model_power: list[np.ndarray] = []
@@ -375,13 +381,17 @@ def compute_spectral_cache() -> dict[str, np.ndarray]:
         for lead_hours in LEAD_HOURS:
             plan = lead_plans[lead_hours]
             packed_lead_idx = mymodel_local_lead_indices[lead_hours]
-            geoarches_lead_idx = geoarches_local_lead_indices[lead_hours]
-            geoarches_raw_lead_idx = selected_geoarches_leads[geoarches_lead_idx]
-            geoarches_plan = build_geoarches_truth_plan(
-                truth_np.shape[0],
-                geoarches_np.shape[0],
-                geoarches_raw_lead_idx,
-            )
+            if geoarches_np is not None:
+                geoarches_lead_idx = geoarches_local_lead_indices[lead_hours]
+                geoarches_raw_lead_idx = selected_geoarches_leads[geoarches_lead_idx]
+                geoarches_plan = build_geoarches_truth_plan(
+                    truth_np.shape[0],
+                    geoarches_np.shape[0],
+                    geoarches_raw_lead_idx,
+                )
+            else:
+                geoarches_lead_idx = None
+                geoarches_plan = None
 
             truth_slice = truth_np[plan["truth_indices"], :, :]
             model_slices = {
@@ -389,11 +399,12 @@ def compute_spectral_cache() -> dict[str, np.ndarray]:
                 "flow_mean": (flow_mean_np[plan["init_indices"], packed_lead_idx, :, :], flow_mean_lat),
                 "flow_member0": (flow_member0_np[plan["init_indices"], packed_lead_idx, :, :], flow_member0_lat),
                 "geoarches_det": (geoarches_det_np[plan["init_indices"], packed_lead_idx, :, :], geoarches_det_lat),
-                "geoarches": (
+            }
+            if geoarches_np is not None and geoarches_plan is not None:
+                model_slices["geoarches"] = (
                     geoarches_np[geoarches_plan["start_indices"], geoarches_lead_idx, :, :],
                     geoarches_lat,
-                ),
-            }
+                )
 
             lead_truth_power = []
             lead_model_power = []
@@ -402,7 +413,7 @@ def compute_spectral_cache() -> dict[str, np.ndarray]:
                 model_slice, model_lat = model_slices[key]
                 truth_slice_current = (
                     truth_np[geoarches_plan["truth_indices"], :, :]
-                    if key == "geoarches"
+                    if key == "geoarches" and geoarches_plan is not None
                     else truth_slice
                 )
                 degree, truth_mean, model_mean, ratio = averaged_spectrum_ratio_against_era5(

@@ -80,12 +80,16 @@ MODEL_ORDER = [
     "geoarches_det_001_forecast",
     "flow_forecast_003_ens10",
     "flow_forecast_003_ens10_member0",
+    "flow_forecast_003_ens10_noise05",
+    "flow_forecast_003_ens10_noise05_member0",
     "det_forecast_001",
+    # "det_forecast_002",
 ]
 EXCLUDED_MODELS = {
     "branch_det_forecast_001",
     "branch_det_forecast_001_bf256_fh1024",
     "same_arch_det_32b_forecast",
+    "det_forecast_002",
 }
 BASELINE_MODEL = "geoarches_det_001_forecast"
 MODEL_STYLES = {
@@ -97,6 +101,14 @@ MODEL_STYLES = {
         "linewidth": LINE_WIDTH,
         "markersize": MARKER_SIZE,
     },
+    # "det_forecast_002": {
+    #     "color": "#377EB8",
+    #     "label": "XuanJi-Det-002",
+    #     "linestyle": "-.",
+    #     "marker": "o",
+    #     "linewidth": LINE_WIDTH,
+    #     "markersize": MARKER_SIZE,
+    # },
     "geoarches_det_001_forecast": {
         "color": "#D95F02",
         "label": "ArchWeather (Tobias template)",
@@ -116,6 +128,22 @@ MODEL_STYLES = {
     "flow_forecast_003_ens10_member0": {
         "color": "#E7298A",
         "label": "XuanJi-EnsMember0",
+        "linestyle": ":",
+        "marker": "o",
+        "linewidth": LINE_WIDTH,
+        "markersize": MARKER_SIZE,
+    },
+    "flow_forecast_003_ens10_noise05": {
+        "color": "#A6761D",
+        "label": "XuanJi-EnsMean-noise1.05",
+        "linestyle": "--",
+        "marker": "o",
+        "linewidth": LINE_WIDTH,
+        "markersize": MARKER_SIZE,
+    },
+    "flow_forecast_003_ens10_noise05_member0": {
+        "color": "#666666",
+        "label": "XuanJi-EnsMember0-noise1.05",
         "linestyle": ":",
         "marker": "o",
         "linewidth": LINE_WIDTH,
