@@ -2,15 +2,6 @@ from .forecast_module import ForecastModule
 from .geoarches_det_forecast_module import (
     GeoArchesDetForecastModule,
 )
-from .geoarches_det_avg_forecast_module import (
-    GeoArchesDetAvgForecastModule,
-)
-from .geoarches_flow_forecast_module import (
-    GeoArchesFlowForecastModule,
-)
-from .geoarches_flow_train_module import (
-    GeoArchesFlowTrainModule,
-)
 from .geoarches_det_train_module import (
     GeoArchesDetTrainModule,
 )
@@ -34,11 +25,8 @@ from .train_module import TrainingModule
 
 __all__ = [
     "ForecastModule",
-    "GeoArchesDetAvgForecastModule",
     "GeoArchesDetForecastModule",
     "GeoArchesDetTrainModule",
-    "GeoArchesFlowForecastModule",
-    "GeoArchesFlowTrainModule",
     "SameArchFlowCRPSTrainModule",
     "SameArchFlowForecastModule",
     "SameArchFlowTrainModule",

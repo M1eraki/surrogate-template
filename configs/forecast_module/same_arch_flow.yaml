@@ -7,5 +7,4 @@ surface_var_indices: ${network.surface_variable_indices}
 level_count: ${network.level_count}
 surface_level_index: 0
 integration_steps: 25
-noise_std: 1.0
 epsilon: 1.0e-8

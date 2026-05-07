@@ -144,6 +144,15 @@ def prepare_truth_numpy(da_truth: xr.DataArray) -> np.ndarray:
     return np.asarray(da_truth.values, dtype=np.float32)
 
 
+def latitude_cosine_weights(da: xr.DataArray) -> np.ndarray:
+    lat_values = np.asarray(da["latitude"].values, dtype=np.float64)
+    weights = np.cos(np.deg2rad(lat_values))
+    weights = np.clip(weights, 0.0, None)
+    if not np.any(weights > 0.0):
+        raise ValueError("Latitude cosine weights are all zero.")
+    return weights.astype(np.float64, copy=False)
+
+
 def prepare_forecast_numpy(da_forecast: xr.DataArray) -> np.ndarray:
     da_forecast = da_forecast.transpose("init_time", "lead_time", "ensemble", "latitude", "longitude")
     if hasattr(da_forecast.data, "chunks"):
@@ -197,6 +206,7 @@ def update_rank_counts(
     counts: np.ndarray,
     truth_chunk: np.ndarray,
     preds_chunk: np.ndarray,
+    lat_weights: np.ndarray,
     rng: np.random.Generator,
 ) -> int:
     valid = np.isfinite(truth_chunk)
@@ -206,19 +216,32 @@ def update_rank_counts(
 
     truth_valid = truth_chunk[valid]
     preds_valid = np.moveaxis(preds_chunk, 1, -1)[valid]
+    point_weights = np.broadcast_to(
+        lat_weights[None, :, None],
+        truth_chunk.shape,
+    )[valid].astype(np.float64, copy=False)
 
     less = np.sum(preds_valid < truth_valid[:, None], axis=1)
     ties = np.sum(preds_valid == truth_valid[:, None], axis=1)
     tie_offsets = np.floor(rng.random(size=ties.shape[0]) * (ties + 1)).astype(np.int64)
     ranks = 1 + less + tie_offsets
 
-    counts += np.bincount(ranks - 1, minlength=counts.shape[0]).astype(np.float64, copy=False)
+    weight_sum = float(np.sum(point_weights, dtype=np.float64))
+    if weight_sum <= 0.0:
+        return 0
+    point_weights = point_weights / weight_sum
+    counts += np.bincount(
+        ranks - 1,
+        weights=point_weights,
+        minlength=counts.shape[0],
+    ).astype(np.float64, copy=False)
     return int(ranks.shape[0])
 
 
 def compute_rankhist_for_target(
     truth_np: np.ndarray,
     forecast_np: np.ndarray,
+    lat_weights: np.ndarray,
     lead_values: np.ndarray,
     lead_plans: list[dict[str, np.ndarray] | None],
     rng: np.random.Generator,
@@ -253,7 +276,13 @@ def compute_rankhist_for_target(
             init_chunk = init_indices[start:stop]
             truth_chunk = truth_np[truth_indices[start:stop], :, :]
             preds_chunk = forecast_np[init_chunk, ilead, :, :, :]
-            nvalid_total += update_rank_counts(counts, truth_chunk, preds_chunk, rng)
+            nvalid_total += update_rank_counts(
+                counts,
+                truth_chunk,
+                preds_chunk,
+                lat_weights,
+                rng,
+            )
 
         raw_counts[ilead] = counts
         total_counts[ilead] = nvalid_total
@@ -330,6 +359,7 @@ def main() -> None:
 
         truth_block = select_truth_block(ds_truth, var_name, level_value)
         forecast_block = select_forecast_block_raw(ds_forecast, var_name, level_value)
+        lat_weights = latitude_cosine_weights(truth_block)
         truth_np = prepare_truth_numpy(truth_block)
         lead_values = np.asarray(forecast_block["lead_time"].values)
         forecast_np = prepare_forecast_numpy(forecast_block)
@@ -337,6 +367,7 @@ def main() -> None:
         metrics = compute_rankhist_for_target(
             truth_np=truth_np,
             forecast_np=forecast_np,
+            lat_weights=lat_weights,
             lead_values=lead_values,
             lead_plans=lead_plans,
             rng=rng,

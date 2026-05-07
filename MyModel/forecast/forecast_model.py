@@ -7,17 +7,15 @@
 
 # System modules
 import logging
-from typing import Dict, Optional, Tuple, TYPE_CHECKING
+from typing import Dict, Optional, Tuple
 
 # External modules
 import lightning.fabric
 import torch
 import numpy as np
 
-if TYPE_CHECKING:
-    from MyModel.modules.forecast_module import ForecastModule
-else:
-    ForecastModule = torch.nn.Module
+# Internal modules
+from MyModel.modules.forecast_module import ForecastModule
 
 
 main_logger = logging.getLogger(__name__)

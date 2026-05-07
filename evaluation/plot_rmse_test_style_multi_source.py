@@ -82,6 +82,8 @@ MODEL_ORDER = [
     "flow_forecast_003_ens10_member0",
     "flow_forecast_003_ens10_noise05",
     "flow_forecast_003_ens10_noise05_member0",
+    "flow_forecast_nemb512_ens10_seed1",
+    "flow_forecast_nemb512_ens10_seed1_member0",
     "det_forecast_001",
     # "det_forecast_002",
 ]
@@ -144,6 +146,22 @@ MODEL_STYLES = {
     "flow_forecast_003_ens10_noise05_member0": {
         "color": "#666666",
         "label": "XuanJi-EnsMember0-noise1.05",
+        "linestyle": ":",
+        "marker": "o",
+        "linewidth": LINE_WIDTH,
+        "markersize": MARKER_SIZE,
+    },
+    "flow_forecast_nemb512_ens10_seed1": {
+        "color": "#E6AB02",
+        "label": "XuanJi-EnsMean-nemb512-seed1",
+        "linestyle": "--",
+        "marker": "o",
+        "linewidth": LINE_WIDTH,
+        "markersize": MARKER_SIZE,
+    },
+    "flow_forecast_nemb512_ens10_seed1_member0": {
+        "color": "#1F78B4",
+        "label": "XuanJi-EnsMember0-nemb512-seed1",
         "linestyle": ":",
         "marker": "o",
         "linewidth": LINE_WIDTH,
