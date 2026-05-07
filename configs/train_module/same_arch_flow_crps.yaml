@@ -1,0 +1,40 @@
+_target_: MyModel.modules.SameArchFlowCRPSTrainModule
+
+state_key: ${data.state_variables.0}
+stats_path: ${data.stats_path}
+level_var_indices: ${network.level_variable_indices}
+surface_var_indices: ${network.surface_variable_indices}
+level_count: ${network.level_count}
+surface_level_index: 0
+
+# afCRPS hyper-parameters (Lang et al. 2025/2026)
+n_samples: 5    # ensemble size M
+alpha: 0.95      # safety margin α (1.0 = standard fCRPS)
+ode_steps: 5     # Euler steps for training-time sampling
+
+# Checkpoint initialisation
+# ─────────────────────────
+# From scratch (default):     leave flow_ckpt_path as null
+#                              and ckpt_path in train.yaml as null
+#
+# Fine-tune from flow model:  set flow_ckpt_path to the
+#                              SameArchFlowTrainModule checkpoint
+#                              (only network weights are loaded;
+#                              optimizer and scheduler start fresh)
+#
+# Resume CRPS training:       leave flow_ckpt_path as null and
+#   (断点续训)                  set ckpt_path in train.yaml to the
+#                              last CRPS checkpoint (full state
+#                              including optimizer is restored)
+flow_ckpt_path: null
+
+# Optimiser / scheduler
+lr: 3.0e-4
+betas: [0.9, 0.999]
+min_lr: 1.0e-8
+warmup_steps: 50000
+warmup_init_lr: 1.0e-7
+total_steps: 500000
+weight_decay: 5.0e-2
+ema_rate: 0.98
+epsilon: 1.0e-8

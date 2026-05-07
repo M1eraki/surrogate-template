@@ -17,6 +17,9 @@ from .geoarches_det_train_module import (
 from .same_arch_flow_forecast_module import (
     SameArchFlowForecastModule,
 )
+from .same_arch_flow_crps_train_module import (
+    SameArchFlowCRPSTrainModule,
+)
 from .same_arch_flow_train_module import (
     SameArchFlowTrainModule,
 )
@@ -36,6 +39,7 @@ __all__ = [
     "GeoArchesDetTrainModule",
     "GeoArchesFlowForecastModule",
     "GeoArchesFlowTrainModule",
+    "SameArchFlowCRPSTrainModule",
     "SameArchFlowForecastModule",
     "SameArchFlowTrainModule",
     "SameArchForecastModule",
