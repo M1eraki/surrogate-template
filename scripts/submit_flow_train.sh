@@ -39,5 +39,6 @@ if [[ -n "${CKPT_PATH}" ]]; then
   CMD+=("ckpt_path=${CKPT_PATH}")
 fi
 
-SESSION_NAME="${SESSION_NAME}" "${CMD[@]}"
+CMD+=("$@")
 
+SESSION_NAME="${SESSION_NAME}" "${CMD[@]}"

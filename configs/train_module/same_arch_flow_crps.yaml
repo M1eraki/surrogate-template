@@ -8,7 +8,7 @@ level_count: ${network.level_count}
 surface_level_index: 0
 
 # afCRPS hyper-parameters (Lang et al. 2025/2026)
-n_samples: 5    # ensemble size M
+n_samples: 2    # local ensemble size per GPU
 alpha: 0.95      # safety margin α (1.0 = standard fCRPS)
 ode_steps: 5     # Euler steps for training-time sampling
 

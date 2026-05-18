@@ -39,6 +39,14 @@ from typing import Any, Dict, Iterable, Optional
 
 # External modules
 import torch
+import torch.distributed as dist
+
+try:
+    from torch.distributed.nn.functional import (
+        all_gather as differentiable_all_gather,
+    )
+except ImportError:
+    differentiable_all_gather = None
 
 # Internal modules
 from .same_arch_flow_utils import (
@@ -251,6 +259,8 @@ class SameArchFlowCRPSTrainModule(TrainingModule):
         self.min_lr = float(min_lr)
         self.warmup_steps = int(warmup_steps)
         self.warmup_init_lr = float(warmup_init_lr)
+        self.requires_replicated_ddp_batches = True
+        self.ddp_replica_group_size = None
 
         self.condition_channels = expected_channel_count(
             level_var_indices=self.level_var_indices,
@@ -395,6 +405,105 @@ class SameArchFlowCRPSTrainModule(TrainingModule):
         )
         return (tensor - res_mean) / (res_std + self.epsilon)
 
+    def _channel_stats_for(
+            self,
+            stats_tensor: torch.Tensor,
+            reference_tensor: torch.Tensor,
+    ) -> torch.Tensor:
+        r'''Broadcast channel stats for 4D or 5D channel tensors.'''
+        if reference_tensor.ndim == 4:
+            return broadcast_channel_stats(
+                stats_tensor,
+                reference_tensor,
+            )
+        if reference_tensor.ndim != 5:
+            raise ValueError(
+                "Expected channel tensor shape (B, C, H, W) "
+                "or ensemble tensor shape (B, M, C, H, W), "
+                f"got {tuple(reference_tensor.shape)}."
+            )
+        if stats_tensor.ndim == 1:
+            return stats_tensor.view(
+                1,
+                1,
+                -1,
+                *([1] * (reference_tensor.ndim - 3)),
+            )
+        if stats_tensor.ndim == reference_tensor.ndim - 2:
+            return stats_tensor.unsqueeze(0).unsqueeze(0)
+        raise ValueError(
+            "Expected 1D or spatial channel statistics, got "
+            f"shape {tuple(stats_tensor.shape)} for reference "
+            f"shape {tuple(reference_tensor.shape)}."
+        )
+
+    def _normalize_input_channels(
+            self,
+            tensor: torch.Tensor,
+    ) -> torch.Tensor:
+        r'''Normalise input-state channels with optional ensemble dim.'''
+        in_mean = self._channel_stats_for(self.in_mean, tensor)
+        in_std = self._channel_stats_for(self.in_std, tensor)
+        return (tensor - in_mean) / (in_std + self.epsilon)
+
+    def _denormalize_residual_channels(
+            self,
+            tensor: torch.Tensor,
+    ) -> torch.Tensor:
+        r'''Map normalised residual channels back to raw units.'''
+        res_mean = self._channel_stats_for(self.res_mean, tensor)
+        res_std = self._channel_stats_for(self.res_std, tensor)
+        return tensor * (res_std + self.epsilon) + res_mean
+
+    @staticmethod
+    def _distributed_rank() -> int:
+        r'''Return the current distributed rank, or 0 outside DDP.'''
+        if not dist.is_available() or not dist.is_initialized():
+            return 0
+        return dist.get_rank()
+
+    def _noise_generator(
+            self,
+            device: torch.device,
+    ) -> Optional[torch.Generator]:
+        r'''Return a rank-specific RNG for stochastic ensemble members.'''
+        if not hasattr(self, "_rank_noise_generators"):
+            self._rank_noise_generators = {}
+
+        key = str(device)
+        if key in self._rank_noise_generators:
+            return self._rank_noise_generators[key]
+
+        try:
+            generator = torch.Generator(device=device)
+        except RuntimeError:
+            return None
+
+        seed = (
+            int(torch.initial_seed())
+            + 1_000_003 * self._distributed_rank()
+        ) % (2**63 - 1)
+        generator.manual_seed(seed)
+        self._rank_noise_generators[key] = generator
+        return generator
+
+    def _gather_ensemble_members(
+            self,
+            samples: torch.Tensor,
+    ) -> torch.Tensor:
+        r'''Concatenate local ensemble members across DDP ranks.'''
+        if not dist.is_available() or not dist.is_initialized():
+            return samples
+        if dist.get_world_size() == 1:
+            return samples
+        if differentiable_all_gather is None:
+            raise RuntimeError(
+                "torch.distributed.nn.functional.all_gather is "
+                "required for differentiable DDP ensemble gathering."
+            )
+        gathered = differentiable_all_gather(samples)
+        return torch.cat(tuple(gathered), dim=1)
+
     # ------------------------------------------------------------------
     # Sample generation
     # ------------------------------------------------------------------
@@ -436,14 +545,16 @@ class SameArchFlowCRPSTrainModule(TrainingModule):
             dtype=cond_norm.dtype,
         )[:-1]
 
-        # (B*M, C, H, W) — unique noise per sample
-        dynamics = torch.randn(
-            B * M,
-            C,
-            *spatial,
-            device=cond_norm.device,
-            dtype=cond_norm.dtype,
-        )
+        # (B*M, C, H, W) with rank-specific noise for DDP ensembles.
+        noise_kwargs: Dict[str, Any] = {
+            "size": (B * M, C, *spatial),
+            "device": cond_norm.device,
+            "dtype": cond_norm.dtype,
+        }
+        generator = self._noise_generator(cond_norm.device)
+        if generator is not None:
+            noise_kwargs["generator"] = generator
+        dynamics = torch.randn(**noise_kwargs)
 
         # Repeat each conditioning vector M times:
         # [x0,...,x0, x1,...,x1, ...], shape (B*M, C, H, W)
@@ -511,10 +622,10 @@ class SameArchFlowCRPSTrainModule(TrainingModule):
         Parameters
         ----------
         samples : torch.Tensor
-            Normalised residual samples from the model,
+            Normalised state samples from the model,
             shape ``(B, M, C, H, W)``.
         target : torch.Tensor
-            Normalised truth residual,
+            Normalised truth state,
             shape ``(B, C, H, W)``.
 
         Returns
@@ -522,7 +633,12 @@ class SameArchFlowCRPSTrainModule(TrainingModule):
         torch.Tensor
             Scalar afCRPS loss.
         '''
-        M = self.n_samples
+        M = int(samples.shape[1])
+        if M < 2:
+            raise ValueError(
+                "afCRPS requires at least 2 ensemble members, "
+                f"got {M}."
+            )
         eps_alpha = (1.0 - self.alpha) / float(M)
 
         # Cast to float32 for numerical stability
@@ -687,10 +803,11 @@ class SameArchFlowCRPSTrainModule(TrainingModule):
     ) -> Dict[str, Any]:
         r'''Compute the afCRPS loss for one batch.
 
-        Extracts the current and next truth states, builds
-        the normalised conditioning and residual tensors,
-        generates ``n_samples`` ODE samples, and returns
-        the latitude-weighted afCRPS.
+        Extracts the current and next truth states, samples
+        residuals from the flow model, adds each residual
+        sample back to the current state, gathers ensemble
+        members across DDP ranks, and returns the
+        latitude-weighted afCRPS against the next state.
 
         Parameters
         ----------
@@ -705,7 +822,8 @@ class SameArchFlowCRPSTrainModule(TrainingModule):
         -------
         Dict[str, Any]
             ``loss`` (scalar) and ``samples_norm``
-            (shape ``(B, M, C, H, W)``).
+            (normalised state samples, shape
+            ``(B, M_global, C, H, W)``).
 
         Raises
         ------
@@ -750,19 +868,29 @@ class SameArchFlowCRPSTrainModule(TrainingModule):
             level_count=self.level_count,
             surface_level_index=self.surface_level_index,
         )
-        residual_channels = next_channels - current_channels
 
         cond_norm = self._normalize_input(current_channels)
-        residual_norm = self._normalize_residual(
-            residual_channels
+        next_state_norm = self._normalize_input(next_channels)
+
+        # Generate local residual samples, then evaluate CRPS on states:
+        # x_next_sample = x_current + residual_sample.
+        samples_residual_norm = self._sample_residuals(cond_norm)
+        samples_residual = self._denormalize_residual_channels(
+            samples_residual_norm
+        )
+        samples_state = (
+            current_channels.unsqueeze(1) + samples_residual
+        )
+        samples_state_norm = self._normalize_input_channels(
+            samples_state
+        )
+        samples_state_norm = self._gather_ensemble_members(
+            samples_state_norm
         )
 
-        # Generate M samples via ODE; shape (B, M, C, H, W)
-        samples_norm = self._sample_residuals(cond_norm)
-
         loss = self._compute_afcrps(
-            samples_norm,
-            residual_norm,
+            samples_state_norm,
+            next_state_norm,
         )
 
         self.log(
@@ -774,7 +902,8 @@ class SameArchFlowCRPSTrainModule(TrainingModule):
         )
         return {
             "loss": loss,
-            "samples_norm": samples_norm,
+            "samples_norm": samples_state_norm,
+            "samples_residual_norm": samples_residual_norm,
         }
 
 

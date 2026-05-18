@@ -42,6 +42,23 @@ def train_task(cfg: DictConfig) -> None:
     main_logger.info(f"Instantiating model <{cfg['train_module']._target_}>")
     model: TrainingModule = instantiate(cfg["train_module"])
     model.hparams["batch_size"] = cfg.batch_size
+
+    if getattr(model, "requires_replicated_ddp_batches", False):
+        main_logger.info(
+            "Configuring replicated DDP batches for ensemble CRPS training"
+        )
+        data_module.ddp_replicate_batches = True
+        data_module.ddp_replica_group_size = getattr(
+            model, "ddp_replica_group_size", None
+        )
+        OmegaConf.update(
+            cfg,
+            "trainer.use_distributed_sampler",
+            False,
+            merge=True,
+            force_add=True,
+        )
+
     if cfg.compile:
         # Compile for training
         model.network = torch.compile(model.network, mode="reduce-overhead")

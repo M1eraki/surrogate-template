@@ -32,6 +32,11 @@ _TRAINING_CONFIG_CANDIDATES = (
     ("config.yml",),
 )
 _TRAINING_CKPT_NAME = "best.ckpt"
+_TRAIN_TO_FORECAST_TARGET_OVERRIDES = {
+    "MyModel.modules.SameArchFlowCRPSTrainModule": (
+        "MyModel.modules.SameArchFlowForecastModule"
+    ),
+}
 
 
 def _clone_node(node):
@@ -97,6 +102,8 @@ def _import_target(target: str):
 def _infer_forecast_target(
         train_target: str,
 ) -> str:
+    if train_target in _TRAIN_TO_FORECAST_TARGET_OVERRIDES:
+        return _TRAIN_TO_FORECAST_TARGET_OVERRIDES[train_target]
     if train_target.endswith("TrainModule"):
         return f"{train_target[:-11]}ForecastModule"
     raise ValueError(
