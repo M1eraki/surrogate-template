@@ -20,6 +20,7 @@ STEP_FREQ="${STEP_FREQ:-6h}"
 
 ENSEMBLE_SIZE="${ENSEMBLE_SIZE:-10}"
 INTEGRATION_STEPS="${INTEGRATION_STEPS:-25}"
+NOISE_VARIANCE="${NOISE_VARIANCE:-1.0}"
 N_STORE_FREQ="${N_STORE_FREQ:-4}"
 BATCH_SIZE="${BATCH_SIZE:-16}"
 NUM_WORKERS="${NUM_WORKERS:-4}"
@@ -53,4 +54,6 @@ bash scripts/run_forecast_tmux.sh \
   trainer.devices="${TRAINER_DEVICES}" \
   trainer.strategy="${TRAINER_STRATEGY}" \
   forecast_module.integration_steps="${INTEGRATION_STEPS}" \
-  io.recreate_store="${IO_RECREATE_STORE}"
+  forecast_module.noise_variance="${NOISE_VARIANCE}" \
+  io.recreate_store="${IO_RECREATE_STORE}" \
+  "$@"
