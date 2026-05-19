@@ -35,3 +35,4 @@ venv/
 *.swo
 *~
 .DS_Store
+data/
