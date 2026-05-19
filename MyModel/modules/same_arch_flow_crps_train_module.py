@@ -941,9 +941,9 @@ def _validate_crps_init_args(
     ValueError
         If any argument violates its constraint.
     '''
-    if n_samples < 2:
+    if n_samples < 1:
         raise ValueError(
-            f"n_samples must be >= 2, got {n_samples}."
+            f"n_samples must be >= 1, got {n_samples}."
         )
     if not (0.0 < alpha <= 1.0):
         raise ValueError(
