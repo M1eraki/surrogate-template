@@ -1,0 +1,21 @@
+# Network config: same-arch flow four-stage token U-Net transformer.
+_target_: MyModel.networks.SameArchTransformerUNet
+
+n_input: 164
+n_output: 82
+level_variable_indices: [0, 1, 2, 3, 4, 5]
+surface_variable_indices: [6, 7, 8, 9]
+level_count: 13
+
+stage_depths: [2, 6, 6, 2]
+n_features: 1024
+n_heads: 8
+mult: 2
+rope_max_l: 7
+rope_alpha: 0.025
+use_time: true
+n_embedding: 256
+wave_length: 0.1
+head_hidden_channels: null
+decoder_upsampling: pixelshuffle
+raw_spatial_size: [32, 64]
