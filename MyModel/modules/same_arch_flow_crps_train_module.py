@@ -804,10 +804,18 @@ class SameArchFlowCRPSTrainModule(TrainingModule):
         r'''Compute the afCRPS loss for one batch.
 
         Extracts the current and next truth states, samples
-        residuals from the flow model, adds each residual
-        sample back to the current state, gathers ensemble
-        members across DDP ranks, and returns the
-        latitude-weighted afCRPS against the next state.
+        residuals from the flow ODE, gathers ensemble members
+        across DDP ranks, and returns the latitude-weighted
+        afCRPS evaluated in residual-normalised space.
+
+        Computing CRPS in residual-normalised space avoids
+        the per-channel gradient attenuation of
+        ``res_std / in_std`` that arises when converting
+        samples to state space before scoring.  The optimal
+        solution is identical because the residual→state
+        mapping is a linear shift (fixed
+        ``current_channels``), under which CRPS is
+        equivariant up to a per-channel scale factor.
 
         Parameters
         ----------
@@ -821,9 +829,9 @@ class SameArchFlowCRPSTrainModule(TrainingModule):
         Returns
         -------
         Dict[str, Any]
-            ``loss`` (scalar) and ``samples_norm``
-            (normalised state samples, shape
-            ``(B, M_global, C, H, W)``).
+            ``loss`` (scalar) and ``samples_residual_norm``
+            (normalised residual samples gathered across DDP,
+            shape ``(B, M_global, C, H, W)``).
 
         Raises
         ------
@@ -870,27 +878,19 @@ class SameArchFlowCRPSTrainModule(TrainingModule):
         )
 
         cond_norm = self._normalize_input(current_channels)
-        next_state_norm = self._normalize_input(next_channels)
+        residual_channels = next_channels - current_channels
+        target_residual_norm = self._normalize_residual(
+            residual_channels
+        )
 
-        # Generate local residual samples, then evaluate CRPS on states:
-        # x_next_sample = x_current + residual_sample.
         samples_residual_norm = self._sample_residuals(cond_norm)
-        samples_residual = self._denormalize_residual_channels(
+        samples_residual_norm = self._gather_ensemble_members(
             samples_residual_norm
-        )
-        samples_state = (
-            current_channels.unsqueeze(1) + samples_residual
-        )
-        samples_state_norm = self._normalize_input_channels(
-            samples_state
-        )
-        samples_state_norm = self._gather_ensemble_members(
-            samples_state_norm
         )
 
         loss = self._compute_afcrps(
-            samples_state_norm,
-            next_state_norm,
+            samples_residual_norm,
+            target_residual_norm,
         )
 
         self.log(
@@ -902,7 +902,6 @@ class SameArchFlowCRPSTrainModule(TrainingModule):
         )
         return {
             "loss": loss,
-            "samples_norm": samples_state_norm,
             "samples_residual_norm": samples_residual_norm,
         }
 

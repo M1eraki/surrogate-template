@@ -20,6 +20,34 @@ STATS_PATH = DATA_ROOT / "mean_std_all_timefirst_spatial_avg.pt"
 RAW_FORECAST_PATH = REPO_ROOT / "data/forecasts/flow_forecast_003_ens10" / "forecast.zarr"
 MEAN_FORECAST_PATH = REPO_ROOT / "data/forecasts/flow_forecast_003_ens10_mean" / "forecast.zarr"
 FORECAST_PATH = REPO_ROOT / "data/forecasts/flow_forecast_003_ens10_ensemble_metrics" / "forecast.zarr"
+NEMB512_RAW_FORECAST_PATH = REPO_ROOT / "data/forecasts/flow_forecast_nemb512_ens10_seed1" / "forecast.zarr"
+NEMB512_MEAN_FORECAST_PATH = REPO_ROOT / "data/forecasts/flow_forecast_nemb512_ens10_seed1_mean" / "forecast.zarr"
+NEMB512_FORECAST_PATH = REPO_ROOT / "data/forecasts/flow_forecast_nemb512_ens10_seed1_ensemble_metrics" / "forecast.zarr"
+
+FORECAST_SOURCES = (
+    {
+        "key": "flow_forecast_003_ens10",
+        "label": "Flow 003 ens10",
+        "raw_path": RAW_FORECAST_PATH,
+        "mean_path": MEAN_FORECAST_PATH,
+        "forecast_path": FORECAST_PATH,
+        "prepare_hint": (
+            "Run evaluation/prepare_flow_forecast_003_ens10_ensemble_metrics_zarr.py "
+            f"first to preprocess the raw ensemble forecast at: {RAW_FORECAST_PATH}"
+        ),
+    },
+    {
+        "key": "flow_forecast_nemb512_ens10_seed1",
+        "label": "nemb512 ens10 seed1",
+        "raw_path": NEMB512_RAW_FORECAST_PATH,
+        "mean_path": NEMB512_MEAN_FORECAST_PATH,
+        "forecast_path": NEMB512_FORECAST_PATH,
+        "prepare_hint": (
+            "Prepare the nemb512 ensemble metrics zarr first from the raw "
+            f"ensemble forecast at: {NEMB512_RAW_FORECAST_PATH}"
+        ),
+    },
+)
 
 TARGETS: list[tuple[str, float | None]] | None = None
 
@@ -379,6 +407,9 @@ def compute_metrics_for_target(
 def build_csv_rows(
     targets: list[tuple[str, float | None]],
     metrics_by_target: list[dict[str, np.ndarray]],
+    *,
+    source_key: str,
+    source_label: str,
 ) -> pd.DataFrame:
     rows: list[dict[str, object]] = []
     for target, metrics in zip(targets, metrics_by_target, strict=True):
@@ -388,6 +419,8 @@ def build_csv_rows(
         for ilead, lead_value in enumerate(lead_values):
             rows.append(
                 {
+                    "source_key": source_key,
+                    "source_label": source_label,
                     "target_label": target_title(var_name, level_value),
                     "var_name": str(var_name),
                     "level": np.nan if level_value is None else float(level_value),
@@ -409,56 +442,106 @@ def main() -> None:
         raise FileNotFoundError(f"Truth dataset not found: {TRUTH_DATA_PATH}")
     if not STATS_PATH.exists():
         raise FileNotFoundError(f"Stats file not found: {STATS_PATH}")
-    if not MEAN_FORECAST_PATH.exists():
-        raise FileNotFoundError(
-            f"Deterministic ensemble-mean forecast dataset not found: {MEAN_FORECAST_PATH}\n"
-            "Run evaluation/prepare_flow_forecast_003_deterministic_variants.py first to create it."
-        )
-    if not FORECAST_PATH.exists():
-        raise FileNotFoundError(
-            f"Rechunked forecast dataset not found: {FORECAST_PATH}\n"
-            "Run evaluation/prepare_flow_forecast_003_ens10_ensemble_metrics_zarr.py first "
-            f"to preprocess the raw ensemble forecast at: {RAW_FORECAST_PATH}"
-        )
+    for source in FORECAST_SOURCES:
+        mean_path = Path(source["mean_path"])
+        forecast_path = Path(source["forecast_path"])
+        if not mean_path.exists():
+            raise FileNotFoundError(
+                "Deterministic ensemble-mean forecast dataset not found: "
+                f"{mean_path}"
+            )
+        if not forecast_path.exists():
+            raise FileNotFoundError(
+                f"Rechunked forecast dataset not found: {forecast_path}\n"
+                f"{source['prepare_hint']}"
+            )
 
     ds_truth = open_zarr(TRUTH_DATA_PATH)
-    ds_forecast_mean = open_zarr(MEAN_FORECAST_PATH)
-    ds_forecast = open_zarr(FORECAST_PATH)
-    print(f"Using rechunked forecast dataset: {FORECAST_PATH}")
-    lead_plans = build_alignment_plan(ds_truth, ds_forecast_mean)
-    targets = build_all_targets(ds_forecast) if TARGETS is None else TARGETS
-    if not targets:
-        raise RuntimeError("No targets discovered from the flow forecast dataset.")
+    targets: list[tuple[str, float | None]] | None = TARGETS
+    source_metrics: list[list[dict[str, np.ndarray]]] = []
+    source_keys: list[str] = []
+    source_labels: list[str] = []
+    csv_frames: list[pd.DataFrame] = []
+    lead_hours_reference: np.ndarray | None = None
+    target_labels: list[str] | None = None
 
-    metrics_by_target: list[dict[str, np.ndarray]] = []
-    target_labels: list[str] = []
+    for source in FORECAST_SOURCES:
+        source_key = str(source["key"])
+        source_label = str(source["label"])
+        mean_path = Path(source["mean_path"])
+        forecast_path = Path(source["forecast_path"])
+        print(f"Using rechunked forecast dataset for {source_label}: {forecast_path}")
 
-    for var_name, level_value in targets:
-        label = target_title(var_name, level_value)
-        print(f"Computing ensemble metrics for {label}")
+        ds_forecast_mean = open_zarr(mean_path)
+        ds_forecast = open_zarr(forecast_path)
+        lead_plans = build_alignment_plan(ds_truth, ds_forecast_mean)
+        if targets is None:
+            targets = build_all_targets(ds_forecast)
+        if not targets:
+            raise RuntimeError("No targets discovered from the flow forecast dataset.")
 
-        truth_block = select_truth_block(ds_truth, var_name, level_value)
-        forecast_mean_block = select_forecast_block_raw(ds_forecast_mean, var_name, level_value)
-        forecast_block = select_forecast_block_raw(ds_forecast, var_name, level_value)
-        truth_np, truth_lat = prepare_truth_numpy(truth_block)
-        lead_values = np.asarray(forecast_block["lead_time"].values)
-        mean_forecast_np = prepare_deterministic_forecast_numpy(forecast_mean_block)
-        forecast_np = prepare_forecast_numpy(forecast_block)
-        lat_weights = get_lat_weights_from_stats_aligned(truth_lat)
+        metrics_by_target: list[dict[str, np.ndarray]] = []
+        curr_target_labels: list[str] = []
 
-        metrics = compute_metrics_for_target(
-            truth_np=truth_np,
-            mean_forecast_np=mean_forecast_np,
-            forecast_np=forecast_np,
-            lead_values=lead_values,
-            lead_plans=lead_plans,
-            lat_weights=lat_weights,
+        for var_name, level_value in targets:
+            label = target_title(var_name, level_value)
+            print(f"Computing ensemble metrics for {source_label} | {label}")
+
+            truth_block = select_truth_block(ds_truth, var_name, level_value)
+            forecast_mean_block = select_forecast_block_raw(
+                ds_forecast_mean,
+                var_name,
+                level_value,
+            )
+            forecast_block = select_forecast_block_raw(
+                ds_forecast,
+                var_name,
+                level_value,
+            )
+            truth_np, truth_lat = prepare_truth_numpy(truth_block)
+            lead_values = np.asarray(forecast_block["lead_time"].values)
+            mean_forecast_np = prepare_deterministic_forecast_numpy(
+                forecast_mean_block
+            )
+            forecast_np = prepare_forecast_numpy(forecast_block)
+            lat_weights = get_lat_weights_from_stats_aligned(truth_lat)
+
+            metrics = compute_metrics_for_target(
+                truth_np=truth_np,
+                mean_forecast_np=mean_forecast_np,
+                forecast_np=forecast_np,
+                lead_values=lead_values,
+                lead_plans=lead_plans,
+                lat_weights=lat_weights,
+            )
+            metrics_by_target.append(metrics)
+            curr_target_labels.append(label)
+
+        source_lead_hours = lead_to_hours(metrics_by_target[0]["lead_values"])
+        if lead_hours_reference is None:
+            lead_hours_reference = source_lead_hours
+            target_labels = curr_target_labels
+        elif not np.array_equal(lead_hours_reference, source_lead_hours):
+            raise ValueError(
+                f"Lead times for {source_label} differ from the first source."
+            )
+
+        source_metrics.append(metrics_by_target)
+        source_keys.append(source_key)
+        source_labels.append(source_label)
+        csv_frames.append(
+            build_csv_rows(
+                targets,
+                metrics_by_target,
+                source_key=source_key,
+                source_label=source_label,
+            )
         )
-        metrics_by_target.append(metrics)
-        target_labels.append(label)
 
-    lead_values = metrics_by_target[0]["lead_values"]
-    lead_hours = lead_to_hours(lead_values)
+    assert targets is not None
+    assert target_labels is not None
+    assert lead_hours_reference is not None
+    lead_hours = lead_hours_reference
     cache = {
         "target_labels": np.asarray(target_labels, dtype="<U64"),
         "target_var_names": np.asarray([str(var_name) for var_name, _ in targets], dtype="<U64"),
@@ -468,17 +551,49 @@ def main() -> None:
         ),
         "lead_hours": lead_hours.astype(np.int64, copy=False),
         "lead_days": (lead_hours / 24.0).astype(np.float64, copy=False),
-        "ensemble_mean_rmse": np.stack([m["ensemble_mean_rmse"] for m in metrics_by_target], axis=0),
-        "ensemble_spread": np.stack([m["ensemble_spread"] for m in metrics_by_target], axis=0),
-        "spread_skill_ratio": np.stack([m["spread_skill_ratio"] for m in metrics_by_target], axis=0),
-        "crps": np.stack([m["crps"] for m in metrics_by_target], axis=0),
-        "nmembers": np.asarray([int(metrics_by_target[0]["nmembers"][0])], dtype=np.int64),
+        "source_keys": np.asarray(source_keys, dtype="<U64"),
+        "source_labels": np.asarray(source_labels, dtype="<U64"),
+        "ensemble_mean_rmse": np.stack(
+            [
+                np.stack([m["ensemble_mean_rmse"] for m in metrics_by_target], axis=0)
+                for metrics_by_target in source_metrics
+            ],
+            axis=0,
+        ),
+        "ensemble_spread": np.stack(
+            [
+                np.stack([m["ensemble_spread"] for m in metrics_by_target], axis=0)
+                for metrics_by_target in source_metrics
+            ],
+            axis=0,
+        ),
+        "spread_skill_ratio": np.stack(
+            [
+                np.stack([m["spread_skill_ratio"] for m in metrics_by_target], axis=0)
+                for metrics_by_target in source_metrics
+            ],
+            axis=0,
+        ),
+        "crps": np.stack(
+            [
+                np.stack([m["crps"] for m in metrics_by_target], axis=0)
+                for metrics_by_target in source_metrics
+            ],
+            axis=0,
+        ),
+        "nmembers": np.asarray(
+            [
+                int(metrics_by_target[0]["nmembers"][0])
+                for metrics_by_target in source_metrics
+            ],
+            dtype=np.int64,
+        ),
     }
 
     np.savez_compressed(SAVE_CACHE_PATH, **cache)
     print(f"Saved cache to: {SAVE_CACHE_PATH}")
 
-    summary = build_csv_rows(targets, metrics_by_target)
+    summary = pd.concat(csv_frames, ignore_index=True)
     summary.to_csv(SAVE_CSV_PATH, index=False)
     print(f"Saved summary CSV to: {SAVE_CSV_PATH}")
 

@@ -29,6 +29,7 @@ from spatial_power_spectrum import (
     TARGETS,
     _load_forecast_numpy,
     _load_truth_numpy,
+    assert_matching_coord,
     ds_flow_mean,
     ds_flow_member0,
     ds_geoarches_det,
@@ -44,6 +45,7 @@ from spatial_power_spectrum import (
     select_truth_block,
     target_title,
     lead_title,
+    open_zarr,
     selected_geoarches_leads,
     selected_mymodel_leads,
 )
@@ -52,6 +54,14 @@ from spatial_power_spectrum import (
 SAVE_PATH = Path(__file__).with_name("spectral_fidelity_era5.png")
 SAVE_RAW_POWER_PATH = Path(__file__).with_name("spectral_fidelity_era5_raw_power.png")
 SAVE_CACHE_PATH = Path(__file__).with_name("spectral_fidelity_era5_cache.npz")
+FLOW_NEMB512_SEED1_MEAN_FORECAST_PATH = (
+    Path(__file__).resolve().parents[1]
+    / "data/forecasts/flow_forecast_nemb512_ens10_seed1_mean/forecast.zarr"
+)
+FLOW_NEMB512_SEED1_MEMBER0_FORECAST_PATH = (
+    Path(__file__).resolve().parents[1]
+    / "data/forecasts/flow_forecast_nemb512_ens10_seed1_member0/forecast.zarr"
+)
 EPS = 1e-12
 EARTH_RADIUS_KM = 6371.0
 RATIO_Y_LIM = (0.2, 2.0)
@@ -73,11 +83,47 @@ plt.rcParams.update(
 
 
 MODEL_STYLES = {
-    "mymodel": {"label": "XuanJi-Det", "color": "#1B9E77", "lw": 4.0, "linestyle": "-."},
-    "flow_mean": {"label": "XuanJi-EnsMean", "color": "#6A3D9A", "lw": 4.0, "linestyle": "--"},
-    "flow_member0": {"label": "XuanJi-EnsMember0", "color": "#E7298A", "lw": 4.0, "linestyle": ":"},
-    "geoarches_det": {"label": "ArchWeather (Tobias template)", "color": "#D95F02", "lw": 4.0, "linestyle": "-"},
+    "mymodel": {"label": "XuanJi-Det", "color": "#B64342", "lw": 4.0, "linestyle": "-"},
+    "flow_mean": {"label": "XuanJi-EnsMean", "color": "#4E9550", "lw": 4.0, "linestyle": "-"},
+    "flow_member0": {"label": "XuanJi-EnsMember0", "color": "#4E9550", "lw": 4.0, "linestyle": "-."},
+    # "flow_nemb512_seed1": {"label": "XuanJi-nemb512-EnsMean", "color": "#193E8F", "lw": 4.0, "linestyle": "-"},
+    # "flow_nemb512_seed1_member0": {"label": "XuanJi-nemb512-Member0", "color": "#55B7E6", "lw": 4.0, "linestyle": "--"},
+    "geoarches_det": {"label": "ArchWeather-Det", "color": "#0F4D92", "lw": 4.0, "linestyle": "-"},
 }
+
+
+ds_flow_nemb512_seed1_mean = open_zarr(FLOW_NEMB512_SEED1_MEAN_FORECAST_PATH)
+ds_flow_nemb512_seed1_member0 = open_zarr(
+    FLOW_NEMB512_SEED1_MEMBER0_FORECAST_PATH
+)
+assert_matching_coord(
+    ds_mymodel,
+    ds_flow_nemb512_seed1_mean,
+    "init_time",
+    ref_label="det_forecast_001",
+    other_label="flow_forecast_nemb512_ens10_seed1_mean",
+)
+assert_matching_coord(
+    ds_mymodel,
+    ds_flow_nemb512_seed1_member0,
+    "init_time",
+    ref_label="det_forecast_001",
+    other_label="flow_forecast_nemb512_ens10_seed1_member0",
+)
+assert_matching_coord(
+    ds_mymodel,
+    ds_flow_nemb512_seed1_mean,
+    "lead_time",
+    ref_label="det_forecast_001",
+    other_label="flow_forecast_nemb512_ens10_seed1_mean",
+)
+assert_matching_coord(
+    ds_mymodel,
+    ds_flow_nemb512_seed1_member0,
+    "lead_time",
+    ref_label="det_forecast_001",
+    other_label="flow_forecast_nemb512_ens10_seed1_member0",
+)
 
 
 def _prepare_grid_for_pysh(
@@ -352,6 +398,18 @@ def compute_spectral_cache() -> dict[str, np.ndarray]:
             level_value,
             dataset_label="flow_forecast_003_ens10_member0",
         ).isel(lead_time=selected_mymodel_leads)
+        flow_nemb512_seed1_block = select_packed_forecast_block(
+            ds_flow_nemb512_seed1_mean,
+            var_name,
+            level_value,
+            dataset_label="flow_forecast_nemb512_ens10_seed1_mean",
+        ).isel(lead_time=selected_mymodel_leads)
+        flow_nemb512_seed1_member0_block = select_packed_forecast_block(
+            ds_flow_nemb512_seed1_member0,
+            var_name,
+            level_value,
+            dataset_label="flow_forecast_nemb512_ens10_seed1_member0",
+        ).isel(lead_time=selected_mymodel_leads)
         geoarches_det_block = select_packed_forecast_block(
             ds_geoarches_det,
             var_name,
@@ -367,6 +425,17 @@ def compute_spectral_cache() -> dict[str, np.ndarray]:
         mymodel_np, mymodel_lat = _load_forecast_numpy(mymodel_block, time_dim="init_time")
         flow_mean_np, flow_mean_lat = _load_forecast_numpy(flow_mean_block, time_dim="init_time")
         flow_member0_np, flow_member0_lat = _load_forecast_numpy(flow_member0_block, time_dim="init_time")
+        flow_nemb512_seed1_np, flow_nemb512_seed1_lat = _load_forecast_numpy(
+            flow_nemb512_seed1_block,
+            time_dim="init_time",
+        )
+        (
+            flow_nemb512_seed1_member0_np,
+            flow_nemb512_seed1_member0_lat,
+        ) = _load_forecast_numpy(
+            flow_nemb512_seed1_member0_block,
+            time_dim="init_time",
+        )
         geoarches_det_np, geoarches_det_lat = _load_forecast_numpy(geoarches_det_block, time_dim="init_time")
         if geoarches_block is not None:
             geoarches_np, geoarches_lat = _load_geoarches_raw_numpy(geoarches_block, time_dim="start_time")
@@ -398,6 +467,24 @@ def compute_spectral_cache() -> dict[str, np.ndarray]:
                 "mymodel": (mymodel_np[plan["init_indices"], packed_lead_idx, :, :], mymodel_lat),
                 "flow_mean": (flow_mean_np[plan["init_indices"], packed_lead_idx, :, :], flow_mean_lat),
                 "flow_member0": (flow_member0_np[plan["init_indices"], packed_lead_idx, :, :], flow_member0_lat),
+                "flow_nemb512_seed1": (
+                    flow_nemb512_seed1_np[
+                        plan["init_indices"],
+                        packed_lead_idx,
+                        :,
+                        :,
+                    ],
+                    flow_nemb512_seed1_lat,
+                ),
+                "flow_nemb512_seed1_member0": (
+                    flow_nemb512_seed1_member0_np[
+                        plan["init_indices"],
+                        packed_lead_idx,
+                        :,
+                        :,
+                    ],
+                    flow_nemb512_seed1_member0_lat,
+                ),
                 "geoarches_det": (geoarches_det_np[plan["init_indices"], packed_lead_idx, :, :], geoarches_det_lat),
             }
             if geoarches_np is not None and geoarches_plan is not None:

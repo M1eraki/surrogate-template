@@ -28,6 +28,8 @@ TRUTH_DATA_PATH = DATA_ROOT / "wb2_test_same_arch_64_32.zarr"
 MYMODEL_FORECAST_PATH = REPO_ROOT / "data/forecasts/det_forecast_001/forecast.zarr"
 FLOW_MEAN_FORECAST_PATH = REPO_ROOT / "data/forecasts/flow_forecast_003_ens10_mean/forecast.zarr"
 FLOW_MEMBER0_FORECAST_PATH = REPO_ROOT / "data/forecasts/flow_forecast_003_ens10_member0/forecast.zarr"
+FLOW_NEMB512_SEED1_MEAN_FORECAST_PATH = REPO_ROOT / "data/forecasts/flow_forecast_nemb512_ens10_seed1_mean/forecast.zarr"
+FLOW_NEMB512_SEED1_MEMBER0_FORECAST_PATH = REPO_ROOT / "data/forecasts/flow_forecast_nemb512_ens10_seed1_member0/forecast.zarr"
 GEOARCHES_DET_FORECAST_PATH = REPO_ROOT / "data/forecasts/geoarches_det_001_forecast/forecast.zarr"
 GEOARCHES_FORECAST_PATH = Path("/net/libre/camelot/chaopeng.ji/geoarches-32-64/geoarches/forecast_output_det_block16_Rope.zarr")
 
@@ -540,6 +542,8 @@ ds_truth = open_zarr(TRUTH_DATA_PATH)
 ds_mymodel = open_zarr(MYMODEL_FORECAST_PATH)
 ds_flow_mean = open_zarr(FLOW_MEAN_FORECAST_PATH)
 ds_flow_member0 = open_zarr(FLOW_MEMBER0_FORECAST_PATH)
+ds_flow_nemb512_seed1_mean = open_zarr(FLOW_NEMB512_SEED1_MEAN_FORECAST_PATH)
+ds_flow_nemb512_seed1_member0 = open_zarr(FLOW_NEMB512_SEED1_MEMBER0_FORECAST_PATH)
 ds_geoarches_det = open_zarr(GEOARCHES_DET_FORECAST_PATH)
 ds_geoarches = open_zarr(GEOARCHES_FORECAST_PATH)
 print("Loaded:")
@@ -547,6 +551,8 @@ print("  Truth    :", TRUTH_DATA_PATH)
 print("  MyModel  :", MYMODEL_FORECAST_PATH)
 print("  Flow mean:", FLOW_MEAN_FORECAST_PATH)
 print("  Flow m0  :", FLOW_MEMBER0_FORECAST_PATH)
+print("  Flow nemb512 mean:", FLOW_NEMB512_SEED1_MEAN_FORECAST_PATH)
+print("  Flow nemb512 m0  :", FLOW_NEMB512_SEED1_MEMBER0_FORECAST_PATH)
 print("  GeoDet   :", GEOARCHES_DET_FORECAST_PATH)
 print("  GeoArches:", GEOARCHES_FORECAST_PATH)
 
@@ -563,6 +569,20 @@ assert_matching_coord(
     "init_time",
     ref_label="det_forecast_001",
     other_label="flow_forecast_003_ens10_member0",
+)
+assert_matching_coord(
+    ds_mymodel,
+    ds_flow_nemb512_seed1_mean,
+    "init_time",
+    ref_label="det_forecast_001",
+    other_label="flow_forecast_nemb512_ens10_seed1_mean",
+)
+assert_matching_coord(
+    ds_mymodel,
+    ds_flow_nemb512_seed1_member0,
+    "init_time",
+    ref_label="det_forecast_001",
+    other_label="flow_forecast_nemb512_ens10_seed1_member0",
 )
 assert_matching_coord(
     ds_mymodel,
@@ -584,6 +604,20 @@ assert_matching_coord(
     "lead_time",
     ref_label="det_forecast_001",
     other_label="flow_forecast_003_ens10_member0",
+)
+assert_matching_coord(
+    ds_mymodel,
+    ds_flow_nemb512_seed1_mean,
+    "lead_time",
+    ref_label="det_forecast_001",
+    other_label="flow_forecast_nemb512_ens10_seed1_mean",
+)
+assert_matching_coord(
+    ds_mymodel,
+    ds_flow_nemb512_seed1_member0,
+    "lead_time",
+    ref_label="det_forecast_001",
+    other_label="flow_forecast_nemb512_ens10_seed1_member0",
 )
 assert_matching_coord(
     ds_mymodel,
@@ -626,6 +660,8 @@ def main() -> None:
         "mymodel": {"label": "XuanJi-Det", "color": "#1B9E77", "lw": 3.0, "linestyle": "-."},
         "flow_mean": {"label": "XuanJi-EnsMean", "color": "#6A3D9A", "lw": 2.8, "linestyle": "--"},
         "flow_member0": {"label": "XuanJi-EnsMember0", "color": "#E7298A", "lw": 2.8, "linestyle": ":"},
+        "flow_nemb512_seed1": {"label": "XuanJi-nemb512-EnsMean", "color": "#193E8F", "lw": 2.8, "linestyle": "-"},
+        "flow_nemb512_seed1_member0": {"label": "XuanJi-nemb512-Member0", "color": "#55B7E6", "lw": 2.8, "linestyle": "--"},
         "geoarches_det": {"label": "XuanJi-GeoArchesDet", "color": "#D95F02", "lw": 2.8, "linestyle": "-"},
         "geoarches": {"label": "ArchWeather block16 Rope", "color": "#18B7BC", "lw": 3.0, "linestyle": "-"},
     }
@@ -650,6 +686,18 @@ def main() -> None:
             level_value,
             dataset_label="flow_forecast_003_ens10_member0",
         ).isel(lead_time=selected_mymodel_leads)
+        flow_nemb512_seed1_block = select_packed_forecast_block(
+            ds_flow_nemb512_seed1_mean,
+            var_name,
+            level_value,
+            dataset_label="flow_forecast_nemb512_ens10_seed1_mean",
+        ).isel(lead_time=selected_mymodel_leads)
+        flow_nemb512_seed1_member0_block = select_packed_forecast_block(
+            ds_flow_nemb512_seed1_member0,
+            var_name,
+            level_value,
+            dataset_label="flow_forecast_nemb512_ens10_seed1_member0",
+        ).isel(lead_time=selected_mymodel_leads)
         geoarches_det_block = select_packed_forecast_block(
             ds_geoarches_det,
             var_name,
@@ -661,6 +709,17 @@ def main() -> None:
         mymodel_np, mymodel_lat = _load_forecast_numpy(mymodel_block, time_dim="init_time")
         flow_mean_np, flow_mean_lat = _load_forecast_numpy(flow_mean_block, time_dim="init_time")
         flow_member0_np, flow_member0_lat = _load_forecast_numpy(flow_member0_block, time_dim="init_time")
+        flow_nemb512_seed1_np, flow_nemb512_seed1_lat = _load_forecast_numpy(
+            flow_nemb512_seed1_block,
+            time_dim="init_time",
+        )
+        (
+            flow_nemb512_seed1_member0_np,
+            flow_nemb512_seed1_member0_lat,
+        ) = _load_forecast_numpy(
+            flow_nemb512_seed1_member0_block,
+            time_dim="init_time",
+        )
         geoarches_det_np, geoarches_det_lat = _load_forecast_numpy(geoarches_det_block, time_dim="init_time")
         geoarches_np, geoarches_lat = _load_forecast_numpy(
             geoarches_block,
@@ -678,6 +737,18 @@ def main() -> None:
             mymodel_slice = mymodel_np[plan["init_indices"], packed_lead_idx, :, :]
             flow_mean_slice = flow_mean_np[plan["init_indices"], packed_lead_idx, :, :]
             flow_member0_slice = flow_member0_np[plan["init_indices"], packed_lead_idx, :, :]
+            flow_nemb512_seed1_slice = flow_nemb512_seed1_np[
+                plan["init_indices"],
+                packed_lead_idx,
+                :,
+                :,
+            ]
+            flow_nemb512_seed1_member0_slice = flow_nemb512_seed1_member0_np[
+                plan["init_indices"],
+                packed_lead_idx,
+                :,
+                :,
+            ]
             geoarches_det_slice = geoarches_det_np[plan["init_indices"], packed_lead_idx, :, :]
             geoarches_slice = geoarches_np[plan["init_indices"], geoarches_lead_idx, :, :]
 
@@ -705,6 +776,21 @@ def main() -> None:
                 remove_time_mean=REMOVE_TIME_MEAN,
                 weight_lat=WEIGHT_LAT,
             )
+            flow_nemb512_seed1_k, flow_nemb512_seed1_spec = zonal_power_spectrum_numpy(
+                flow_nemb512_seed1_slice,
+                lat_values=flow_nemb512_seed1_lat,
+                remove_time_mean=REMOVE_TIME_MEAN,
+                weight_lat=WEIGHT_LAT,
+            )
+            (
+                flow_nemb512_seed1_member0_k,
+                flow_nemb512_seed1_member0_spec,
+            ) = zonal_power_spectrum_numpy(
+                flow_nemb512_seed1_member0_slice,
+                lat_values=flow_nemb512_seed1_member0_lat,
+                remove_time_mean=REMOVE_TIME_MEAN,
+                weight_lat=WEIGHT_LAT,
+            )
             geoarches_det_k, geoarches_det_spec = zonal_power_spectrum_numpy(
                 geoarches_det_slice,
                 lat_values=geoarches_det_lat,
@@ -721,6 +807,8 @@ def main() -> None:
                 np.allclose(truth_k, mymodel_k)
                 and np.allclose(truth_k, flow_mean_k)
                 and np.allclose(truth_k, flow_member0_k)
+                and np.allclose(truth_k, flow_nemb512_seed1_k)
+                and np.allclose(truth_k, flow_nemb512_seed1_member0_k)
                 and np.allclose(truth_k, geoarches_det_k)
                 and np.allclose(truth_k, geoarches_k)
             ):
@@ -731,11 +819,21 @@ def main() -> None:
                 "mymodel": mymodel_spec,
                 "flow_mean": flow_mean_spec,
                 "flow_member0": flow_member0_spec,
+                "flow_nemb512_seed1": flow_nemb512_seed1_spec,
+                "flow_nemb512_seed1_member0": flow_nemb512_seed1_member0_spec,
                 "geoarches_det": geoarches_det_spec,
                 "geoarches": geoarches_spec,
             }
             if NORMALIZE_BY_TRUTH:
-                for key in ("mymodel", "flow_mean", "flow_member0", "geoarches_det", "geoarches"):
+                for key in (
+                    "mymodel",
+                    "flow_mean",
+                    "flow_member0",
+                    "flow_nemb512_seed1",
+                    "flow_nemb512_seed1_member0",
+                    "geoarches_det",
+                    "geoarches",
+                ):
                     spectra[key] = spectra[key] / spectra["truth"]
                 spectra["truth"] = spectra["truth"] / spectra["truth"]
 
@@ -770,7 +868,7 @@ def main() -> None:
             )
 
     handles, labels = axes[0, 0].get_legend_handles_labels()
-    fig.legend(handles, labels, loc="upper center", ncol=6, frameon=False, bbox_to_anchor=(0.5, 1.02))
+    fig.legend(handles, labels, loc="upper center", ncol=8, frameon=False, bbox_to_anchor=(0.5, 1.02))
     plt.suptitle("Spatial Power Spectrum: Truth vs det / flow / GeoArchesDet / ArchWeather", y=1.06, fontweight="bold")
     plt.tight_layout(rect=(0.0, 0.0, 1.0, 0.96))
 

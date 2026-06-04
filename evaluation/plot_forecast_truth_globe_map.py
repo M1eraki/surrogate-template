@@ -31,16 +31,16 @@ MYMODEL_FORECAST_PATH = Path(
     "/cerea_raid/users/chaopeng.ji/workspace/GenWeaModel/MyModel/data/forecasts/det_forecast_001/forecast.zarr"
 )
 FLOW_MEAN_FORECAST_PATH = Path(
-    "/cerea_raid/users/chaopeng.ji/workspace/GenWeaModel/MyModel/data/forecasts/flow_forecast_003_ens10_mean/forecast.zarr"
+    "/cerea_raid/users/chaopeng.ji/workspace/GenWeaModel/MyModel/data/forecasts/crps_flow_forecast_ens10_seed1_fp32_mean/forecast.zarr"
 )
 FLOW_MEMBER0_FORECAST_PATH = Path(
-    "/cerea_raid/users/chaopeng.ji/workspace/GenWeaModel/MyModel/data/forecasts/flow_forecast_003_ens10_member0/forecast.zarr"
+    "/cerea_raid/users/chaopeng.ji/workspace/GenWeaModel/MyModel/data/forecasts/crps_flow_forecast_ens10_seed1_fp32_member0/forecast.zarr"
 )
 GEOARCHES_FORECAST_PATH = Path("/net/libre/camelot/chaopeng.ji/geoarches-32-64/geoarches/forecast_output_det.zarr")
 
 LEAD_STEP_HOURS = 6
 GEOARCHES_FIRST_LEAD_HOURS = 6
-ROW_LABELS = ["Truth", "XuanJi-Det", "XuanJi-EnsMean", "XuanJi-EnsMember0", "ArchWeather"]
+ROW_LABELS = ["Truth", "XuanJi-Det", "CRPS-XuanJi-EnsMean", "CRPS-XuanJi-EnsMember0", "ArchWeather"]
 
 PRESET_STYLE = {
     ("geopotential", 500.0): {

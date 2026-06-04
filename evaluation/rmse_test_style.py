@@ -32,6 +32,8 @@ FORECAST_SOURCES: dict[str, Path] = {
     "flow_forecast_003_ens10_seed1_fp32_member0": FORECAST_ROOT / "flow_forecast_003_ens10_seed1_fp32_member0" / "forecast.zarr",
     "crps_flow": FORECAST_ROOT / "crps_flow_mean" / "forecast.zarr",
     "crps_flow_member0": FORECAST_ROOT / "crps_flow_member0" / "forecast.zarr",
+    "crps_flow_forecast_ens10_seed1_fp32": FORECAST_ROOT / "crps_flow_forecast_ens10_seed1_fp32_mean" / "forecast.zarr",
+    "crps_flow_forecast_ens10_seed1_fp32_member0": FORECAST_ROOT / "crps_flow_forecast_ens10_seed1_fp32_member0" / "forecast.zarr",
     "flow_forecast_nemb512_ens10_seed1": FORECAST_ROOT / "flow_forecast_nemb512_ens10_seed1_mean" / "forecast.zarr",
     "flow_forecast_nemb512_ens10_seed1_member0": FORECAST_ROOT / "flow_forecast_nemb512_ens10_seed1_member0" / "forecast.zarr",
     # "flow_forecast_003_ens10_50nint": FORECAST_ROOT / "flow_forecast_003_ens10_50nint_mean" / "forecast.zarr",

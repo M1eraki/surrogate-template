@@ -14,8 +14,8 @@ defaults:
   - post_pipeline: ???
   - network: ???
   - train_module: ???
-  - optional experiments: null
   - _self_
+  - optional experiments: null
 
 exp_name: ${now:%Y-%m-%d}_${now:%H-%M-%S}
 logging_level: DEBUG

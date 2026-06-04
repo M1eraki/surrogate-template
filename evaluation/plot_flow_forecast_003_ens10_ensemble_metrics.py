@@ -57,6 +57,26 @@ METRIC_ORDER = [
     ("crps", "CRPS", "#E7298A", "crps"),
 ]
 
+SOURCE_STYLES = {
+    "flow_forecast_003_ens10": {
+        "label": "Flow 003 ens10",
+        "color": "#6A3D9A",
+        "lw": LINE_WIDTH,
+        "ls": "-",
+    },
+    "flow_forecast_nemb512_ens10_seed1": {
+        "label": "nemb512 ens10 seed1",
+        "color": "#193E8F",
+        "lw": LINE_WIDTH,
+        "ls": "--",
+    },
+}
+DEFAULT_SOURCE_STYLE = {
+    "color": "#1B9E77",
+    "lw": LINE_WIDTH,
+    "ls": "-",
+}
+
 
 plt.rcParams.update(
     {
@@ -111,6 +131,45 @@ def _target_selection(cache: dict[str, np.ndarray]) -> tuple[np.ndarray, list[st
     return np.asarray(selected_indices, dtype=np.int64), selected_titles
 
 
+def _metric_values_by_source(
+    cache: dict[str, np.ndarray],
+    metric_key: str,
+    selected_indices: np.ndarray,
+) -> tuple[np.ndarray, list[str], list[str]]:
+    values = np.asarray(cache[metric_key], dtype=np.float64)
+    if values.ndim == 2:
+        source_keys = ["flow_forecast_003_ens10"]
+        source_labels = ["Flow 003 ens10"]
+        values = values[np.newaxis, selected_indices, :]
+        return values, source_keys, source_labels
+    if values.ndim != 3:
+        raise ValueError(
+            f"Expected metric array {metric_key!r} to have 2 or 3 dims, "
+            f"got shape {values.shape}."
+        )
+
+    if "source_keys" in cache:
+        source_keys = [str(value) for value in cache["source_keys"]]
+    else:
+        source_keys = [f"source_{idx}" for idx in range(values.shape[0])]
+    if "source_labels" in cache:
+        source_labels = [str(value) for value in cache["source_labels"]]
+    else:
+        source_labels = source_keys
+    return values[:, selected_indices, :], source_keys, source_labels
+
+
+def _source_style(source_key: str, source_label: str) -> dict[str, object]:
+    style = dict(DEFAULT_SOURCE_STYLE)
+    style.update(SOURCE_STYLES.get(source_key, {}))
+    style.pop("label", None)
+    style["label"] = SOURCE_STYLES.get(source_key, {}).get(
+        "label",
+        source_label,
+    )
+    return style
+
+
 def main() -> None:
     if not CACHE_PATH.exists():
         raise FileNotFoundError(
@@ -127,7 +186,11 @@ def main() -> None:
     nrows = int(np.ceil(ntargets / ncols))
 
     for metric_key, metric_label, color, filename_suffix in METRIC_ORDER:
-        metric_values = cache[metric_key][selected_indices]
+        metric_values, source_keys, source_labels = _metric_values_by_source(
+            cache,
+            metric_key,
+            selected_indices,
+        )
         fig, axes = plt.subplots(
             nrows=nrows,
             ncols=ncols,
@@ -142,14 +205,17 @@ def main() -> None:
             row = itarget // ncols
             col = itarget % ncols
             ax = axes[row, col]
-            ax.plot(
-                lead_days,
-                metric_values[itarget],
-                color=color,
-                lw=LINE_WIDTH,
-                # marker="o",
-                # ms=MARKER_SIZE,
-            )
+            for isource, (source_key, source_label) in enumerate(
+                zip(source_keys, source_labels, strict=True)
+            ):
+                style = _source_style(source_key, source_label)
+                legend_label = style.pop("label")
+                ax.plot(
+                    lead_days,
+                    metric_values[isource, itarget],
+                    label=legend_label if itarget == 0 else None,
+                    **style,
+                )
             ax.grid(True, which="major", ls="--", alpha=GRID_ALPHA)
             ax.set_xlim(0.0, 10.0)
             ax.set_xticks(LEAD_TICKS_DAYS)
@@ -170,9 +236,19 @@ def main() -> None:
             axes[row, col].axis("off")
 
         fig.suptitle(
-            f"{metric_label} | Flow Forecast Ensemble Metrics (n={int(cache['nmembers'][0])} members)",
+            f"{metric_label} | Flow Forecast Ensemble Metrics",
             y=0.995,
         )
+        handles, labels = axes[0, 0].get_legend_handles_labels()
+        if handles:
+            fig.legend(
+                handles,
+                labels,
+                loc="upper center",
+                ncol=max(1, len(handles)),
+                frameon=False,
+                bbox_to_anchor=(0.5, 0.975),
+            )
         fig.tight_layout(rect=(0.02, 0.02, 1.0, 0.97))
         save_path = SAVE_PREFIX.with_name(f"{SAVE_PREFIX.name}_{filename_suffix}.png")
         fig.savefig(save_path, dpi=DPI, bbox_inches="tight")

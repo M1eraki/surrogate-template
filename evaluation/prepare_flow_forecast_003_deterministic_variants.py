@@ -11,9 +11,9 @@ from dask.diagnostics import ProgressBar
 REPO_ROOT = Path(__file__).resolve().parents[1]
 FORECAST_ROOT = REPO_ROOT / "data/forecasts"
 
-DEFAULT_SOURCE_PATH = FORECAST_ROOT / "crps_flow" / "forecast.zarr"
-DEFAULT_MEAN_OUTPUT_PATH = FORECAST_ROOT / "crps_flow_mean" / "forecast.zarr"
-DEFAULT_MEMBER0_OUTPUT_PATH = FORECAST_ROOT / "crps_flow_member0" / "forecast.zarr"
+DEFAULT_SOURCE_PATH = FORECAST_ROOT / "XuanJi_flow_forecast_03" / "forecast.zarr"
+DEFAULT_MEAN_OUTPUT_PATH = FORECAST_ROOT / "XuanJi_flow_forecast_03_mean" / "forecast.zarr"
+DEFAULT_MEMBER0_OUTPUT_PATH = FORECAST_ROOT / "XuanJi_flow_forecast_03_member0" / "forecast.zarr"
 
 ENSEMBLE_DIM_NAMES = ("ensemble", "member")
 DEFAULT_INIT_TIME_CHUNK = 64
@@ -78,7 +78,19 @@ def parse_args() -> argparse.Namespace:
         action="store_true",
         help="Overwrite existing output zarr directories if they already exist.",
     )
+    parser.add_argument(
+        "--mean-only",
+        action="store_true",
+        help="Only write the ensemble-mean zarr; skip extracting member0.",
+    )
+    parser.add_argument(
+        "--member-only",
+        action="store_true",
+        help="Only write the selected member zarr; skip computing the ensemble mean.",
+    )
     args = parser.parse_args()
+    if args.mean_only and args.member_only:
+        raise ValueError("--mean-only and --member-only cannot be used together.")
     if args.mean_output is None or args.member_output is None:
         derived_mean, derived_member = derive_output_paths(args.source, args.member_index)
         if args.mean_output is None:
@@ -204,21 +216,23 @@ def main() -> None:
     print(f"Mean output: {args.mean_output}")
     print(f"Member output: {args.member_output} (member_index={args.member_index})")
 
-    ds_mean = build_variant_dataset(
-        ds_source,
-        ensemble_dim=ensemble_dim,
-        mode="mean",
-        member_index=args.member_index,
-    )
-    write_dataset(ds_mean, args.mean_output, overwrite=args.overwrite)
+    if not args.member_only:
+        ds_mean = build_variant_dataset(
+            ds_source,
+            ensemble_dim=ensemble_dim,
+            mode="mean",
+            member_index=args.member_index,
+        )
+        write_dataset(ds_mean, args.mean_output, overwrite=args.overwrite)
 
-    ds_member = build_variant_dataset(
-        ds_source,
-        ensemble_dim=ensemble_dim,
-        mode="member",
-        member_index=args.member_index,
-    )
-    write_dataset(ds_member, args.member_output, overwrite=args.overwrite)
+    if not args.mean_only:
+        ds_member = build_variant_dataset(
+            ds_source,
+            ensemble_dim=ensemble_dim,
+            mode="member",
+            member_index=args.member_index,
+        )
+        write_dataset(ds_member, args.member_output, overwrite=args.overwrite)
 
     print("Finished writing deterministic flow forecast variants.")
 

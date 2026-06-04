@@ -22,18 +22,19 @@ LOSS_TYPE = os.environ.get("LOSS_TYPE", DEFAULT_LOSS_TYPE).strip().lower()
 LOSS_TYPE_SUFFIX = LOSS_TYPE.replace("-", "_").replace(" ", "_")
 
 # Plot settings
-BASE_FONT_SIZE = 20
-AXIS_LABEL_FONT_SIZE = 20
-TARGET_TITLE_FONT_SIZE = 25
-SUMMARY_TITLE_FONT_SIZE = 20
-LEGEND_FONT_SIZE_TARGET = 20
-LEGEND_FONT_SIZE_SUMMARY = 20
-LINE_WIDTH = 4.0
+BASE_FONT_SIZE = 30
+AXIS_LABEL_FONT_SIZE = 30
+TARGET_TITLE_FONT_SIZE = 30
+SUMMARY_TITLE_FONT_SIZE = 35
+LEGEND_FONT_SIZE_TARGET = 25
+LEGEND_FONT_SIZE_SUMMARY = 30
+LINE_WIDTH = 5.0
 MARKER_SIZE = 3.0
-TARGET_FIGSIZE = (30.5, 13.2)
-SUMMARY_FIGSIZE = (12.5, 4.9)
+TARGET_FIGSIZE = (30.5, 14.0)
+SUMMARY_FIGSIZE = (30.0, 15.2)
 PLOT_DPI = 180
 GRID_ALPHA = 0.25
+LEGEND_COLUMNS = 4
 LEAD_TIME_LABEL = "Lead Time (days)"
 LEAD_TIME_TICKS_DAYS = np.arange(0.0, 10.0 + 1e-9, 2.0)
 
@@ -78,11 +79,9 @@ TARGET_SPECS = [
 
 MODEL_ORDER = [
     "geoarches_det_001_forecast",
+    "det_forecast_001",
     "flow_forecast_003_ens10",
     "flow_forecast_003_ens10_member0",
-    "det_forecast_001",
-    "flow_forecast_nemb512_ens10_seed1",
-    "flow_forecast_nemb512_ens10_seed1_member0",
 ]
 EXCLUDED_MODELS = {
     "branch_det_forecast_001",
@@ -97,13 +96,17 @@ EXCLUDED_MODELS = {
     "flow_forecast_003_ens10_seed1_member0",
     "flow_forecast_003_ens10_seed1_fp32",
     "flow_forecast_003_ens10_seed1_fp32_member0",
+    "crps_flow_forecast_ens10_seed1_fp32",
+    "crps_flow_forecast_ens10_seed1_fp32_member0",
+    "flow_forecast_nemb512_ens10_seed1",
+    "flow_forecast_nemb512_ens10_seed1_member0",
 }
 BASELINE_MODEL = "geoarches_det_001_forecast"
 MODEL_STYLES = {
     "det_forecast_001": {
-        "color": "#1B9E77",
+        "color": "#B64342",
         "label": "XuanJi-Det",
-        "linestyle": "-.",
+        "linestyle": "-",
         "marker": "o",
         "linewidth": LINE_WIDTH,
         "markersize": MARKER_SIZE,
@@ -117,25 +120,25 @@ MODEL_STYLES = {
     #     "markersize": MARKER_SIZE,
     # },
     "geoarches_det_001_forecast": {
-        "color": "#D95F02",
-        "label": "ArchWeather (Tobias template)",
+        "color": "#0F4D92",
+        "label": "ArchWeather-Det",
         "linestyle": "-",
         "marker": "o",
         "linewidth": LINE_WIDTH,
         "markersize": MARKER_SIZE,
     },
     "flow_forecast_003_ens10": {
-        "color": "#6A3D9A",
+        "color": "#4E9550",
         "label": "XuanJi-EnsMean",
-        "linestyle": "--",
+        "linestyle": "-",
         "marker": "o",
         "linewidth": LINE_WIDTH,
         "markersize": MARKER_SIZE,
     },
     "flow_forecast_003_ens10_member0": {
-        "color": "#E7298A",
+        "color": "#4E9550",
         "label": "XuanJi-EnsMember0",
-        "linestyle": ":",
+        "linestyle": "-.",
         "marker": "o",
         "linewidth": LINE_WIDTH,
         "markersize": MARKER_SIZE,
@@ -151,6 +154,22 @@ MODEL_STYLES = {
     "crps_flow_member0": {
         "color": "#666666",
         "label": "XuanJi-CRPS-EnsMember0",
+        "linestyle": ":",
+        "marker": "o",
+        "linewidth": LINE_WIDTH,
+        "markersize": MARKER_SIZE,
+    },
+    "crps_flow_forecast_ens10_seed1_fp32": {
+        "color": "#7570B3",
+        "label": "XuanJi-CRPS-EnsMean-seed1-fp32",
+        "linestyle": "--",
+        "marker": "o",
+        "linewidth": LINE_WIDTH,
+        "markersize": MARKER_SIZE,
+    },
+    "crps_flow_forecast_ens10_seed1_fp32_member0": {
+        "color": "#66A61E",
+        "label": "XuanJi-CRPS-EnsMember0-seed1-fp32",
         "linestyle": ":",
         "marker": "o",
         "linewidth": LINE_WIDTH,
@@ -384,11 +403,11 @@ def _plot_targets_2x2(df: pd.DataFrame, metric: str, output_path: Path) -> None:
             labels,
             loc="lower center",
             bbox_to_anchor=(0.5, 0.01),
-            ncol=min(len(labels), 7),
+            ncol=min(len(labels), LEGEND_COLUMNS),
             frameon=False,
             fontsize=LEGEND_FONT_SIZE_TARGET,
         )
-        fig.tight_layout(rect=[0, 0.07, 1, 1])
+        fig.tight_layout(rect=[0, 0.06, 1, 1])
     else:
         fig.tight_layout()
     output_path.parent.mkdir(parents=True, exist_ok=True)
@@ -433,11 +452,11 @@ def _plot_common_average_1x2(df: pd.DataFrame, output_path: Path) -> None:
             labels,
             loc="lower center",
             bbox_to_anchor=(0.5, -0.01),
-            ncol=min(len(labels), 7),
+            ncol=min(len(labels), LEGEND_COLUMNS),
             frameon=False,
             fontsize=LEGEND_FONT_SIZE_SUMMARY,
         )
-        fig.tight_layout(rect=[0, 0.08, 1, 1])
+        fig.tight_layout(rect=[0, 0.06, 1, 0.96])
     else:
         fig.tight_layout()
 
@@ -518,11 +537,11 @@ def _plot_delta_vs_archweather_1x2(df: pd.DataFrame, output_path: Path) -> None:
             labels,
             loc="lower center",
             bbox_to_anchor=(0.5, -0.01),
-            ncol=min(len(labels), 7),
+            ncol=min(len(labels), LEGEND_COLUMNS),
             frameon=False,
             fontsize=LEGEND_FONT_SIZE_SUMMARY,
         )
-        fig.tight_layout(rect=[0, 0.08, 1, 1])
+        fig.tight_layout(rect=[0, 0.18, 1, 0.96])
     else:
         fig.tight_layout()
 
