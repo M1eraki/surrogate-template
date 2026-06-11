@@ -11,5 +11,12 @@
         ]
       }
     ]
+  },
+  "permissions": {
+    "allow": [
+      "Bash(gh api:*)",
+      "Bash(gh repo:*)",
+      "Bash(git clone --depth=1 https://github.com/Yuan1z0825/nature-skills*)"
+    ]
   }
 }

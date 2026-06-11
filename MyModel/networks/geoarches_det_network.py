@@ -344,6 +344,7 @@ class ArchesWeatherCondBackbone(nn.Module):
             rope_max_l: int = 7,
             rope_alpha: float = 1.0,
             raw_spatial_size: Optional[Sequence[int]] = None,
+            coord_source_path: Optional[str] = None,
             axis_attn: bool = True,
             **kwargs,
     ) -> None:
@@ -398,6 +399,11 @@ class ArchesWeatherCondBackbone(nn.Module):
                     "raw_spatial_size must be provided when "
                     "spatial_pos_encoding='spherical_rope'."
                 )
+            if coord_source_path is None:
+                raise ValueError(
+                    "coord_source_path must be provided when "
+                    "spatial_pos_encoding='spherical_rope'."
+                )
             stage1_rope_mesh, stage2_rope_mesh = (
                 build_stage_mesh_features(
                     raw_spatial_size=tuple(
@@ -405,6 +411,7 @@ class ArchesWeatherCondBackbone(nn.Module):
                     ),
                     max_l=self.rope_max_l,
                     spatial_order="lon_lat",
+                    coord_source_path=coord_source_path,
                 )
             )
 
@@ -560,6 +567,7 @@ class GeoArchesDetNetwork(nn.Module):
             rope_max_l: int = 7,
             rope_alpha: float = 0.025,
             raw_spatial_size: Sequence[int] = (32, 64),
+            coord_source_path: Optional[str] = None,
             axis_attn: bool = True,
     ) -> None:
         super().__init__()
@@ -607,6 +615,7 @@ class GeoArchesDetNetwork(nn.Module):
             rope_max_l=rope_max_l,
             rope_alpha=rope_alpha,
             raw_spatial_size=raw_spatial_size,
+            coord_source_path=coord_source_path,
             axis_attn=axis_attn,
         )
 
