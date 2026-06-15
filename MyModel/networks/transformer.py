@@ -417,15 +417,72 @@ class SelfAttentionLayer(torch.nn.Module):
                 None,
                 persistent=False,
             )
+            self.register_buffer(
+                "latitude_boundary_attn_mask",
+                None,
+                persistent=False,
+            )
         else:
             self.register_buffer(
                 "rope_window_mesh_features",
                 self._build_window_mesh_features(mesh_features),
                 persistent=False,
             )
+            self.register_buffer(
+                "latitude_boundary_attn_mask",
+                (
+                    self._build_latitude_boundary_attn_mask()
+                    if self.roll_type > 0
+                    else None
+                ),
+                persistent=False,
+            )
         self.out_layer = torch.nn.Linear(
             n_features, n_features, bias=False
         )
+
+    def _build_latitude_boundary_attn_mask(self) -> torch.Tensor:
+        lon_tokens, lat_tokens = self.token_shape
+        win_lon, win_lat = self.window_size
+        _, shift_lat = self.shift_size
+        n_windows = (
+            lon_tokens // win_lon
+        ) * (
+            lat_tokens // win_lat
+        )
+        mask = torch.zeros(
+            n_windows,
+            win_lon * win_lat,
+            win_lon * win_lat,
+            dtype=torch.float32,
+        )
+        if shift_lat == 0 or win_lat >= lat_tokens:
+            return mask
+
+        lat_indices = torch.arange(lat_tokens, dtype=torch.long)
+        lat_indices = lat_indices.view(1, lat_tokens).expand(
+            lon_tokens,
+            -1,
+        )
+        lat_indices = torch.roll(
+            lat_indices,
+            shifts=-shift_lat,
+            dims=1,
+        )
+        lat_windows = _partition_2d_windows(
+            lat_indices.reshape(
+                1,
+                lon_tokens * lat_tokens,
+                1,
+            ).float(),
+            token_shape=self.token_shape,
+            window_size=self.window_size,
+        ).squeeze(0).squeeze(-1).long()
+        lat_diff = (
+            lat_windows[:, :, None]
+            - lat_windows[:, None, :]
+        ).abs()
+        return mask.masked_fill(lat_diff > win_lat, float("-inf"))
 
     def _build_window_mesh_features(
             self,
@@ -506,11 +563,28 @@ class SelfAttentionLayer(torch.nn.Module):
             self.k_norm(k_proj),
             mesh_features=self.rope_window_mesh_features,
         )
+        attn_mask = None
+        if self.latitude_boundary_attn_mask is not None:
+            attn_mask = self.latitude_boundary_attn_mask.to(
+                device=q_proj.device,
+                dtype=q_proj.dtype,
+            )
+            attn_mask = attn_mask.unsqueeze(0).expand(
+                batch_size,
+                -1,
+                -1,
+                -1,
+            ).reshape(
+                batch_size * n_windows,
+                1,
+                n_tokens,
+                n_tokens,
+            )
         out = F.scaled_dot_product_attention(
             q_proj.permute(0, 1, 3, 2, 4).flatten(0, 1),
             k_proj.permute(0, 1, 3, 2, 4).flatten(0, 1),
             v_proj.permute(0, 1, 3, 2, 4).flatten(0, 1),
-            attn_mask=None,
+            attn_mask=attn_mask,
             dropout_p=0.0,
             scale=None,
             is_causal=False,

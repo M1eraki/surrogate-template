@@ -7,7 +7,7 @@ level_variable_indices: [0, 1, 2, 3, 4, 5]
 surface_variable_indices: [6, 7, 8, 9]
 level_count: 13
 
-stage_depths: [2, 6, 6, 2]
+n_blocks: 16
 n_features: 1024
 n_heads: 8
 mult: 2
