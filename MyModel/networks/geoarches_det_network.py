@@ -28,7 +28,10 @@ from .geoarches_archesweather_layers import (
     SwiGLU,
     UpSample,
 )
-from .geoarches_spherical_rope import build_stage_mesh_features
+from .geoarches_spherical_rope import (
+    build_stage_mesh_features,
+    resolve_raw_spatial_size,
+)
 
 
 DEFAULT_CONSTANT_MASKS_PATH = (
@@ -81,6 +84,7 @@ class WeatherEncodeDecodeLayer(nn.Module):
             auto_move_to_device: bool = True,
             use_constant_masks: bool = True,
             constant_masks_path: str = DEFAULT_CONSTANT_MASKS_PATH,
+            drop_last_latitude: bool = False,
     ) -> None:
         super().__init__()
         self.img_size = tuple(int(v) for v in img_size)
@@ -94,6 +98,7 @@ class WeatherEncodeDecodeLayer(nn.Module):
         self.auto_move_to_device = bool(auto_move_to_device)
         self.use_constant_masks = bool(use_constant_masks)
         self.constant_masks_path = str(constant_masks_path)
+        self.drop_last_latitude = bool(drop_last_latitude)
 
         if self.use_constant_masks:
             constant_masks = _load_constant_masks(
@@ -218,7 +223,10 @@ class WeatherEncodeDecodeLayer(nn.Module):
         surface_in = surface.squeeze(-3)
         level_in = level
 
-        if surface_in.shape[-2] % 2:
+        if self.drop_last_latitude and surface_in.shape[-1] % 2:
+            surface_in = surface_in[..., :-1]
+            level_in = level_in[..., :-1]
+        elif surface_in.shape[-2] % 2:
             surface_in = surface_in[..., :-1, :]
             level_in = level_in[..., :-1, :]
 
@@ -236,7 +244,10 @@ class WeatherEncodeDecodeLayer(nn.Module):
         if prev_surface is not None and prev_level is not None:
             cond_surface = prev_surface.squeeze(-3)
             cond_level = prev_level
-            if cond_surface.shape[-2] % 2:
+            if self.drop_last_latitude and cond_surface.shape[-1] % 2:
+                cond_surface = cond_surface[..., :-1]
+                cond_level = cond_level[..., :-1]
+            elif cond_surface.shape[-2] % 2:
                 cond_surface = cond_surface[..., :-1, :]
                 cond_level = cond_level[..., :-1, :]
             surface_in = torch.cat(
@@ -293,7 +304,8 @@ class WeatherEncodeDecodeLayer(nn.Module):
                 mode="bilinear",
             ).reshape(
                 batch_size,
-                -1,
+                self.level_ch,
+                self.img_size[0],
                 *self.img_size[1:],
             )
             out_surface = F.interpolate(
@@ -302,8 +314,18 @@ class WeatherEncodeDecodeLayer(nn.Module):
                 mode="bilinear",
             ).reshape(
                 batch_size,
-                -1,
+                self.surface_ch,
+                1,
                 *self.img_size[1:],
+            )
+        elif self.drop_last_latitude and self.img_size[-1] % 2:
+            out_surface = torch.cat(
+                [out_surface, out_surface[..., -1:]],
+                dim=-1,
+            )
+            out_level = torch.cat(
+                [out_level, out_level[..., -1:]],
+                dim=-1,
             )
         elif self.img_size[1] % 2:
             out_surface = torch.cat(
@@ -345,6 +367,7 @@ class ArchesWeatherCondBackbone(nn.Module):
             rope_alpha: float = 1.0,
             raw_spatial_size: Optional[Sequence[int]] = None,
             coord_source_path: Optional[str] = None,
+            drop_last_latitude: bool = False,
             axis_attn: bool = True,
             **kwargs,
     ) -> None:
@@ -360,6 +383,7 @@ class ArchesWeatherCondBackbone(nn.Module):
         self.spatial_pos_encoding = str(spatial_pos_encoding)
         self.rope_max_l = int(rope_max_l)
         self.rope_alpha = float(rope_alpha)
+        self.drop_last_latitude = bool(drop_last_latitude)
         self.axis_attn = bool(axis_attn)
 
         drop_path = np.linspace(
@@ -394,24 +418,25 @@ class ArchesWeatherCondBackbone(nn.Module):
         stage1_rope_mesh = None
         stage2_rope_mesh = None
         if self.spatial_pos_encoding == "spherical_rope":
-            if raw_spatial_size is None:
-                raise ValueError(
-                    "raw_spatial_size must be provided when "
-                    "spatial_pos_encoding='spherical_rope'."
-                )
             if coord_source_path is None:
                 raise ValueError(
                     "coord_source_path must be provided when "
                     "spatial_pos_encoding='spherical_rope'."
                 )
+            resolved_raw_spatial_size = resolve_raw_spatial_size(
+                raw_spatial_size=(
+                    (32, 64) if raw_spatial_size is None
+                    else tuple(int(v) for v in raw_spatial_size)
+                ),
+                coord_source_path=coord_source_path,
+            )
             stage1_rope_mesh, stage2_rope_mesh = (
                 build_stage_mesh_features(
-                    raw_spatial_size=tuple(
-                        int(v) for v in raw_spatial_size
-                    ),
+                    raw_spatial_size=resolved_raw_spatial_size,
                     max_l=self.rope_max_l,
                     spatial_order="lon_lat",
                     coord_source_path=coord_source_path,
+                    drop_last_latitude=self.drop_last_latitude,
                 )
             )
 
@@ -568,6 +593,7 @@ class GeoArchesDetNetwork(nn.Module):
             rope_alpha: float = 0.025,
             raw_spatial_size: Sequence[int] = (32, 64),
             coord_source_path: Optional[str] = None,
+            drop_last_latitude: bool = False,
             axis_attn: bool = True,
     ) -> None:
         super().__init__()
@@ -592,6 +618,7 @@ class GeoArchesDetNetwork(nn.Module):
             final_interpolation=final_interpolation,
             use_constant_masks=use_constant_masks,
             constant_masks_path=constant_masks_path,
+            drop_last_latitude=drop_last_latitude,
         )
         self.backbone = ArchesWeatherCondBackbone(
             tensor_size=tensor_size,
@@ -616,6 +643,7 @@ class GeoArchesDetNetwork(nn.Module):
             rope_alpha=rope_alpha,
             raw_spatial_size=raw_spatial_size,
             coord_source_path=coord_source_path,
+            drop_last_latitude=drop_last_latitude,
             axis_attn=axis_attn,
         )
 

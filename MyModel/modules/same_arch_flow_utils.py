@@ -9,6 +9,7 @@ r'''Utilities for same-arch flow matching modules.'''
 
 # System modules
 import logging
+import pickle
 from typing import Any, Iterable, Optional
 
 # External modules
@@ -29,8 +30,17 @@ __all__ = [
 ]
 
 
-def torch_load_weights(path: str) -> Any:
-    r'''Load a PyTorch payload while tolerating older torch versions.'''
+def torch_load_weights(path: str, *, trusted: bool = False) -> Any:
+    r'''Load a PyTorch payload while tolerating older torch versions.
+
+    Parameters
+    ----------
+    path : str
+        Checkpoint or tensor payload path.
+    trusted : bool, default False
+        Allow a fallback to ``weights_only=False`` for trusted local
+        Lightning checkpoints that contain non-tensor metadata.
+    '''
     try:
         return torch.load(
             path,
@@ -41,6 +51,19 @@ def torch_load_weights(path: str) -> Any:
         return torch.load(
             path,
             map_location="cpu",
+        )
+    except pickle.UnpicklingError:
+        if not trusted:
+            raise
+        main_logger.warning(
+            "Falling back to torch.load(..., weights_only=False) "
+            "for trusted checkpoint '%s'.",
+            path,
+        )
+        return torch.load(
+            path,
+            map_location="cpu",
+            weights_only=False,
         )
 
 

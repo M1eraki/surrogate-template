@@ -123,6 +123,7 @@ class TrainDataModule(pl.LightningDataModule):
             train_path: Optional[str] = None,
             val_path: Optional[str] = None,
             test_path: Optional[str] = None,
+            clim_path: Optional[str] = None,
             stats_path: Optional[str] = None,
             time_units: Optional[str] = None,
             time_calendar: Optional[str] = None,
@@ -157,6 +158,10 @@ class TrainDataModule(pl.LightningDataModule):
             ``data_path/val.zarr`` when provided.
         test_path : str, optional, default None
             Optional path to a test zarr store. Stored on the
+            datamodule for compatibility with shared train/forecast
+            data configs.
+        clim_path : str, optional, default None
+            Optional path to a climatology zarr store. Stored on the
             datamodule for compatibility with shared train/forecast
             data configs.
         stats_path : str, optional, default None
@@ -198,6 +203,7 @@ class TrainDataModule(pl.LightningDataModule):
         self.train_path = train_path
         self.val_path = val_path
         self.test_path = test_path
+        self.clim_path = clim_path
         self.stats_path = stats_path
         self.time_units = time_units
         self.time_calendar = time_calendar

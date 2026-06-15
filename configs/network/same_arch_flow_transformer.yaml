@@ -15,4 +15,7 @@ rope_alpha: 0.025
 use_time: true
 n_embedding: 256
 wave_length: 0.1
+coord_source_path: ${data.train_path}
+drop_last_latitude: true
+final_interpolation: true
 head_hidden_channels: null

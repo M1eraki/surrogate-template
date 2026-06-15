@@ -319,7 +319,7 @@ class SameArchFlowCRPSTrainModule(TrainingModule):
             If no ``network.*`` keys are found in the
             checkpoint.
         '''
-        payload = torch_load_weights(flow_ckpt_path)
+        payload = torch_load_weights(flow_ckpt_path, trusted=True)
         full_sd = (
             payload["state_dict"]
             if "state_dict" in payload
