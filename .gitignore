@@ -35,3 +35,6 @@ venv/
 *.swo
 *~
 .DS_Store
+
+# Local isolated workspaces
+.worktrees/
