@@ -7,12 +7,12 @@
 
 # System modules
 import logging
-from typing import Sequence, Tuple
+from typing import Tuple
 
 # External modules
 import torch
 import torch.nn.functional as F
-from einops import rearrange
+from einops import rearrange, einsum
 
 import numpy as np
 if not hasattr(np, "round_"):
@@ -27,10 +27,7 @@ except ImportError:
     USE_FLASH_ATTN = False
     flash_attn_func = None
 
-from .geoarches_spherical_rope import (
-    build_stage_mesh_features,
-    resolve_raw_spatial_size,
-)
+# Internal modules
 
 main_logger = logging.getLogger(__name__)
 
@@ -140,52 +137,66 @@ class MixedPrecisionRMSNorm(torch.nn.Module):
 
 
 class SphericalRopeLayer(torch.nn.Module):
-    r'''Apply spherical RoPE from precomputed mesh features.'''
-
+    """
+    A spherical Rotary Position Embedding (RoPE) layer for neural networks.
+    This layer applies rotational embeddings to features based on mesh features,
+    enabling position-aware transformations in a spherical coordinate system.
+    It computes rotation angles from mesh features and applies 2D rotations to
+    pairs of feature dimensions.
+    Attributes:
+        n_features (int): Dimensionality of input features. Must be even.
+        n_heads (int): Number of independent rotation heads.
+        n_mesh_features (int): Dimensionality of mesh features.
+        alpha (float): Scaling factor for rotation angles.
+        weights (torch.nn.Parameter): Learnable weight matrix of shape
+            (n_heads, n_mesh_features, n_features // 2) that projects
+            mesh features to rotation angles.
+    Args:
+        n_features (int, optional): Number of input features. Defaults to 64.
+        n_heads (int, optional): Number of rotation heads. Defaults to 8.
+        n_mesh_features (int, optional): Number of mesh features. Defaults to 64.
+        alpha (float, optional): Rotation angle scaling factor. Defaults to 1.0.
+    Returns:
+        torch.nn.Module: An initialized SphericalRopeLayer instance.
+    Example:
+        >>> layer = SphericalRopeLayer(n_features=64, n_heads=8)
+        >>> features = torch.randn(batch_size, time_steps, 64)
+        >>> mesh_features = torch.randn(batch_size, time_steps, mesh_points, 64)
+        >>> output = layer(features, mesh_features)
+    """
     def __init__(
             self,
             n_features: int = 64,
             n_heads: int = 8,
-            mesh_features: torch.Tensor | None = None,
+            max_l: int = 7,
             alpha: float = 1.0
     ) -> None:
         super().__init__()
-        if mesh_features is None:
-            raise ValueError(
-                "mesh_features must be provided for spherical RoPE."
-            )
         self.n_features = n_features
         self.n_heads = n_heads
         self.n_rope_features = self.n_features // self.n_heads
-        self.n_mesh_features = int(mesh_features.shape[-1])
+        self.max_l = max_l
+        self.n_mesh_features = (max_l + 1)**2
         self.alpha = alpha
 
         self.register_buffer(
             "mesh_features",
-            mesh_features.float(),
+            get_spherical_features(max_l=max_l)
         )
         self.weights = torch.nn.Parameter(
-            torch.randn(
-                n_heads,
-                self.n_mesh_features,
-                self.n_rope_features // 2,
-            )
+            torch.randn(n_heads, self.n_mesh_features, self.n_rope_features // 2)
         )
 
-    def _angles(
-            self,
-            mesh_features: torch.Tensor | None = None,
-    ) -> Tuple[torch.Tensor, torch.Tensor]:
-        if mesh_features is None:
-            mesh_features = self.mesh_features
-        mesh_features = mesh_features.to(
-            device=self.weights.device,
-            dtype=self.weights.dtype,
-        )
-        angles = torch.einsum(
-            "... t m, h m f -> ... t h f",
-            mesh_features,
-            self.weights,
+    @property
+    def angles(self) -> Tuple[torch.Tensor, torch.Tensor]:
+        """
+        Computes and returns rotation angles based on mesh features
+        and learned weights.
+        Returns:
+            torch.Tensor: Rotation angles of shape (n_grid, n_heads, n_features // 2).
+        """
+        angles: torch.Tensor = einsum(
+            self.mesh_features, self.weights, "t m, h m f -> t h f"
         )
         angles = angles * self.alpha
         cos_angles = torch.cos(angles)
@@ -230,8 +241,7 @@ class SphericalRopeLayer(torch.nn.Module):
 
     def forward(
             self,
-            features: torch.Tensor,
-            mesh_features: torch.Tensor | None = None,
+            features: torch.Tensor
     ) -> torch.Tensor:
         """
         Applies a learned rotation to the input features using mesh
@@ -249,80 +259,13 @@ class SphericalRopeLayer(torch.nn.Module):
             torch.Tensor: Rotated feature tensor of the same shape as the
                 input `features`.
         """
-        cos_angles, sin_angles = self._angles(mesh_features)
-        while cos_angles.ndim < features.ndim:
-            cos_angles = cos_angles.unsqueeze(0)
-            sin_angles = sin_angles.unsqueeze(0)
+        cos_angles, sin_angles = self.angles
         rotated_features = self._rotate_tensor(
             features,
             cos_angles,
             sin_angles
         )
         return rotated_features
-
-
-def _normalize_window_size(
-        window_size: Sequence[int] | None,
-) -> tuple[int, int] | None:
-    if window_size is None:
-        return None
-    values = tuple(int(v) for v in window_size)
-    if len(values) == 3:
-        values = values[1:]
-    if len(values) != 2:
-        raise ValueError(
-            f"window_size must contain 2 spatial values, got {window_size}."
-        )
-    return values
-
-
-def _partition_2d_windows(
-        tensor: torch.Tensor,
-        token_shape: tuple[int, int],
-        window_size: tuple[int, int],
-) -> torch.Tensor:
-    batch_size, _, channels = tensor.shape
-    lon_tokens, lat_tokens = token_shape
-    win_lon, win_lat = window_size
-    tensor = tensor.view(batch_size, lon_tokens, lat_tokens, channels)
-    tensor = tensor.view(
-        batch_size,
-        lon_tokens // win_lon,
-        win_lon,
-        lat_tokens // win_lat,
-        win_lat,
-        channels,
-    )
-    return tensor.permute(0, 1, 3, 2, 4, 5).reshape(
-        batch_size,
-        -1,
-        win_lon * win_lat,
-        channels,
-    )
-
-
-def _reverse_2d_windows(
-        windows: torch.Tensor,
-        token_shape: tuple[int, int],
-        window_size: tuple[int, int],
-) -> torch.Tensor:
-    batch_size = windows.shape[0]
-    lon_tokens, lat_tokens = token_shape
-    win_lon, win_lat = window_size
-    channels = windows.shape[-1]
-    windows = windows.view(
-        batch_size,
-        lon_tokens // win_lon,
-        lat_tokens // win_lat,
-        win_lon,
-        win_lat,
-        channels,
-    )
-    return windows.permute(0, 1, 3, 2, 4, 5).reshape(
-        batch_size,
-        lon_tokens * lat_tokens,
-        channels,
-    )
 
 
 def self_attention(
@@ -361,42 +304,13 @@ class SelfAttentionLayer(torch.nn.Module):
             self,
             n_features: int = 512,
             n_heads: int = 8,
-            mesh_features: torch.Tensor | None = None,
-            token_shape: Sequence[int] | None = None,
-            window_size: Sequence[int] | None = None,
-            roll_type: int = 0,
-            rope_alpha: float = 1.0,
+            rope_max_l: int = 7,
+            rope_alpha: float = 1.0
     ) -> None:
         super().__init__()
         self.n_features = n_features
         self.n_features_head = int(n_features // n_heads)
         self.n_heads = n_heads
-        self.token_shape = (
-            None if token_shape is None
-            else tuple(int(v) for v in token_shape)
-        )
-        self.window_size = _normalize_window_size(window_size)
-        self.roll_type = int(roll_type)
-        self.shift_size = (
-            None if self.window_size is None
-            else tuple(int(v) // 2 for v in self.window_size)
-        )
-        if self.window_size is not None and self.token_shape is None:
-            raise ValueError(
-                "token_shape must be provided when window_size is set."
-            )
-        if (
-            self.window_size is not None
-            and (
-                self.token_shape[0] % self.window_size[0]
-                or self.token_shape[1] % self.window_size[1]
-            )
-        ):
-            raise ValueError(
-                "token_shape must be divisible by window_size: got "
-                f"token_shape={self.token_shape}, "
-                f"window_size={self.window_size}."
-            )
 
         self.qkv_layer = torch.nn.Linear(
             n_features,
@@ -408,230 +322,17 @@ class SelfAttentionLayer(torch.nn.Module):
         self.rope_layer = SphericalRopeLayer(
             n_features=n_features,
             n_heads=n_heads,
-            mesh_features=mesh_features,
+            max_l=rope_max_l,
             alpha=rope_alpha
         )
-        if self.window_size is None:
-            self.register_buffer(
-                "rope_window_mesh_features",
-                None,
-                persistent=False,
-            )
-            self.register_buffer(
-                "latitude_boundary_attn_mask",
-                None,
-                persistent=False,
-            )
-        else:
-            self.register_buffer(
-                "rope_window_mesh_features",
-                self._build_window_mesh_features(mesh_features),
-                persistent=False,
-            )
-            self.register_buffer(
-                "latitude_boundary_attn_mask",
-                (
-                    self._build_latitude_boundary_attn_mask()
-                    if self.roll_type > 0
-                    else None
-                ),
-                persistent=False,
-            )
         self.out_layer = torch.nn.Linear(
             n_features, n_features, bias=False
-        )
-
-    def _build_latitude_boundary_attn_mask(self) -> torch.Tensor:
-        lon_tokens, lat_tokens = self.token_shape
-        win_lon, win_lat = self.window_size
-        _, shift_lat = self.shift_size
-        n_windows = (
-            lon_tokens // win_lon
-        ) * (
-            lat_tokens // win_lat
-        )
-        mask = torch.zeros(
-            n_windows,
-            win_lon * win_lat,
-            win_lon * win_lat,
-            dtype=torch.float32,
-        )
-        if shift_lat == 0 or win_lat >= lat_tokens:
-            return mask
-
-        lat_indices = torch.arange(lat_tokens, dtype=torch.long)
-        lat_indices = lat_indices.view(1, lat_tokens).expand(
-            lon_tokens,
-            -1,
-        )
-        lat_indices = torch.roll(
-            lat_indices,
-            shifts=-shift_lat,
-            dims=1,
-        )
-        lat_windows = _partition_2d_windows(
-            lat_indices.reshape(
-                1,
-                lon_tokens * lat_tokens,
-                1,
-            ).float(),
-            token_shape=self.token_shape,
-            window_size=self.window_size,
-        ).squeeze(0).squeeze(-1).long()
-        lat_diff = (
-            lat_windows[:, :, None]
-            - lat_windows[:, None, :]
-        ).abs()
-        return mask.masked_fill(lat_diff > win_lat, float("-inf"))
-
-    def _build_window_mesh_features(
-            self,
-            mesh_features: torch.Tensor | None,
-    ) -> torch.Tensor:
-        if mesh_features is None:
-            raise ValueError(
-                "mesh_features must be provided for windowed RoPE."
-            )
-        lon_tokens, lat_tokens = self.token_shape
-        mesh = mesh_features.view(lon_tokens, lat_tokens, -1)
-        if self.roll_type > 0:
-            shift_lon, shift_lat = self.shift_size
-            mesh = torch.roll(
-                mesh,
-                shifts=(-shift_lon, -shift_lat),
-                dims=(0, 1),
-            )
-        win_lon, win_lat = self.window_size
-        mesh = mesh.view(
-            lon_tokens // win_lon,
-            win_lon,
-            lat_tokens // win_lat,
-            win_lat,
-            -1,
-        )
-        return mesh.permute(0, 2, 1, 3, 4).reshape(
-            -1,
-            win_lon * win_lat,
-            mesh_features.shape[-1],
-        )
-
-    def _forward_windowed(
-            self,
-            in_tensor: torch.Tensor,
-    ) -> torch.Tensor:
-        batch_size, _, _ = in_tensor.shape
-        token_grid = in_tensor.view(
-            batch_size,
-            self.token_shape[0],
-            self.token_shape[1],
-            self.n_features,
-        )
-        if self.roll_type > 0:
-            shift_lon, shift_lat = self.shift_size
-            token_grid = torch.roll(
-                token_grid,
-                shifts=(-shift_lon, -shift_lat),
-                dims=(1, 2),
-            )
-        token_tensor = token_grid.view(
-            batch_size,
-            self.token_shape[0] * self.token_shape[1],
-            self.n_features,
-        )
-        windows = _partition_2d_windows(
-            token_tensor,
-            token_shape=self.token_shape,
-            window_size=self.window_size,
-        )
-        n_windows = windows.shape[1]
-        n_tokens = windows.shape[2]
-        qkv_proj = self.qkv_layer(windows)
-        qkv_proj = qkv_proj.view(
-            batch_size,
-            n_windows,
-            n_tokens,
-            3,
-            self.n_heads,
-            self.n_features_head,
-        )
-        q_proj, k_proj, v_proj = qkv_proj.unbind(dim=3)
-        q_proj = self.rope_layer(
-            self.q_norm(q_proj),
-            mesh_features=self.rope_window_mesh_features,
-        )
-        k_proj = self.rope_layer(
-            self.k_norm(k_proj),
-            mesh_features=self.rope_window_mesh_features,
-        )
-        attn_mask = None
-        if self.latitude_boundary_attn_mask is not None:
-            attn_mask = self.latitude_boundary_attn_mask.to(
-                device=q_proj.device,
-                dtype=q_proj.dtype,
-            )
-            attn_mask = attn_mask.unsqueeze(0).expand(
-                batch_size,
-                -1,
-                -1,
-                -1,
-            ).reshape(
-                batch_size * n_windows,
-                1,
-                n_tokens,
-                n_tokens,
-            )
-        out = F.scaled_dot_product_attention(
-            q_proj.permute(0, 1, 3, 2, 4).flatten(0, 1),
-            k_proj.permute(0, 1, 3, 2, 4).flatten(0, 1),
-            v_proj.permute(0, 1, 3, 2, 4).flatten(0, 1),
-            attn_mask=attn_mask,
-            dropout_p=0.0,
-            scale=None,
-            is_causal=False,
-        )
-        out = out.view(
-            batch_size,
-            n_windows,
-            self.n_heads,
-            n_tokens,
-            self.n_features_head,
-        ).permute(0, 1, 3, 2, 4).reshape(
-            batch_size,
-            n_windows,
-            n_tokens,
-            self.n_features,
-        )
-        out = _reverse_2d_windows(
-            out,
-            token_shape=self.token_shape,
-            window_size=self.window_size,
-        )
-        out = out.view(
-            batch_size,
-            self.token_shape[0],
-            self.token_shape[1],
-            self.n_features,
-        )
-        if self.roll_type > 0:
-            shift_lon, shift_lat = self.shift_size
-            out = torch.roll(
-                out,
-                shifts=(shift_lon, shift_lat),
-                dims=(1, 2),
-            )
-        return out.reshape(
-            batch_size,
-            self.token_shape[0] * self.token_shape[1],
-            self.n_features,
         )
 
     def forward(
             self,
             in_tensor: torch.Tensor
     ) -> torch.Tensor:
-        if self.window_size is not None:
-            return self.out_layer(self._forward_windowed(in_tensor))
-
         B, T, _ = in_tensor.shape
 
         # Project layers
@@ -684,10 +385,7 @@ class TransformerBlock(torch.nn.Module):
             n_heads: int = 8,
             n_embedding: int = 256,
             mult: int = 2,
-            mesh_features: torch.Tensor | None = None,
-            token_shape: Sequence[int] | None = None,
-            window_size: Sequence[int] | None = None,
-            roll_type: int = 0,
+            rope_max_l: int = 7,
             rope_alpha: float = 1.0,
     ) -> None:
         super().__init__()
@@ -703,10 +401,7 @@ class TransformerBlock(torch.nn.Module):
         self.attn = SelfAttentionLayer(
             n_features=n_features,
             n_heads=n_heads,
-            mesh_features=mesh_features,
-            token_shape=token_shape,
-            window_size=window_size,
-            roll_type=roll_type,
+            rope_max_l=rope_max_l,
             rope_alpha=rope_alpha
         )
         self.ffn_norm = MixedPrecisionRMSNorm(n_features)
@@ -780,12 +475,10 @@ class Head(torch.nn.Module):
             n_features: int,
             n_output: int,
             n_embedding: int = 256,
-            token_shape: Sequence[int] = (32, 16),
     ) -> None:
         super().__init__()
         self.n_features = n_features
         self.n_output = n_output
-        self.map_w, self.map_h = tuple(int(v) for v in token_shape)
 
         self.gate_layer = torch.nn.Linear(n_embedding, n_features, bias=True)
         self.in_norm = MixedPrecisionRMSNorm(n_features)
@@ -814,7 +507,7 @@ class Head(torch.nn.Module):
         out_tensor = rearrange(
             out_tensor,
             "b (w h) (c w2 h2) -> b c (w w2) (h h2)",
-            h=self.map_h, w=self.map_w, h2=2, w2=2
+            h=16, w=32, h2=2, w2=2
         )
         return out_tensor
     
@@ -862,45 +555,9 @@ class Transformer(torch.nn.Module):
             rope_alpha: float = 1.0,
             wave_length: float = 0.1,
             use_time: bool = True,
-            raw_spatial_size: Sequence[int] = (32, 64),
-            coord_source_path: str | None = None,
-            drop_last_latitude: bool = False,
-            final_interpolation: bool = False,
-            window_size: Sequence[int] | None = None,
-            use_shift: bool = False,
     ) -> None:
         super().__init__()
-        if coord_source_path is None:
-            raise ValueError(
-                "coord_source_path must be provided for SameArchTransformer "
-                "spherical RoPE."
-            )
         self.n_embedding = n_embedding
-        self.raw_spatial_size = resolve_raw_spatial_size(
-            raw_spatial_size=tuple(int(v) for v in raw_spatial_size),
-            coord_source_path=coord_source_path,
-        )
-        raw_lat, raw_lon = self.raw_spatial_size
-        self.drop_last_latitude = bool(drop_last_latitude)
-        self.final_interpolation = bool(final_interpolation)
-        effective_lat = (
-            raw_lat - 1
-            if self.drop_last_latitude and raw_lat % 2
-            else raw_lat
-        )
-        self.token_shape = (
-            raw_lon // 2,
-            effective_lat // 2,
-        )
-        self.window_size = _normalize_window_size(window_size)
-        self.use_shift = bool(use_shift)
-        stage1_mesh, _ = build_stage_mesh_features(
-            raw_spatial_size=self.raw_spatial_size,
-            max_l=rope_max_l,
-            spatial_order="lon_lat",
-            coord_source_path=coord_source_path,
-            drop_last_latitude=self.drop_last_latitude,
-        )
 
         self.tokenizer = Tokenizer(
             n_channels=n_input,
@@ -913,20 +570,16 @@ class Transformer(torch.nn.Module):
                     n_heads=n_heads,
                     n_embedding=n_embedding,
                     mult=mult,
-                    mesh_features=stage1_mesh,
-                    token_shape=self.token_shape,
-                    window_size=self.window_size,
-                    roll_type=(i % 2) if self.use_shift else 0,
+                    rope_max_l=rope_max_l,
                     rope_alpha=rope_alpha,
                 )
-                for i in range(n_blocks)
+                for _ in range(n_blocks)
             ]
         )
         self.head = Head(
             n_features=n_features,
             n_output=n_output,
             n_embedding=n_embedding,
-            token_shape=self.token_shape,
         )
         if use_time:
             # Define embedding
@@ -941,9 +594,6 @@ class Transformer(torch.nn.Module):
             in_tensor: torch.Tensor,
             pseudo_time: torch.Tensor = None
     ) -> torch.Tensor:
-        target_spatial_size = in_tensor.shape[-2:]
-        if self.drop_last_latitude and in_tensor.shape[-1] % 2:
-            in_tensor = in_tensor[..., :-1]
         if self.embedding is not None and pseudo_time is not None:
             embedding = self.embedding(pseudo_time)
         else:
@@ -956,16 +606,6 @@ class Transformer(torch.nn.Module):
         for block in self.blocks:
             out_tensor = block(out_tensor, embedding)
         out_tensor = self.head(out_tensor, embedding)
-        if (
-            self.final_interpolation
-            and out_tensor.shape[-2:] != target_spatial_size
-        ):
-            out_tensor = F.interpolate(
-                out_tensor,
-                size=target_spatial_size,
-                mode="bilinear",
-                align_corners=False,
-            )
         return out_tensor
 
 
@@ -973,12 +613,6 @@ def get_net(
     n_input=7, n_output=7, n_blocks=8, n_features=512, n_heads=8,
     mult=2, rope_max_l=7, rope_alpha=0.025,
     use_time=False, n_embedding=256, wave_length=0.1,
-    raw_spatial_size=(32, 64),
-    coord_source_path=None,
-    drop_last_latitude=False,
-    final_interpolation=False,
-    window_size=None,
-    use_shift=False,
     device=None, dtype=torch.float32
 ):
     # More flexibility than with torch.nn.sequential
@@ -986,13 +620,7 @@ def get_net(
         n_input=n_input, n_output=n_output, n_blocks=n_blocks,
         n_features=n_features, n_heads=n_heads,
         mult=mult, rope_max_l=rope_max_l, rope_alpha=rope_alpha,
-        use_time=use_time, n_embedding=n_embedding,
-        wave_length=wave_length, raw_spatial_size=raw_spatial_size,
-        coord_source_path=coord_source_path,
-        drop_last_latitude=drop_last_latitude,
-        final_interpolation=final_interpolation,
-        window_size=window_size,
-        use_shift=use_shift,
+        use_time=use_time, n_embedding=n_embedding, wave_length=wave_length
     )
     if device is None:
         device = torch.device("cpu")

@@ -9,7 +9,6 @@ linear decoder head with a Conv2d + PixelShuffle decoder initialized via ICNR.
 from __future__ import annotations
 
 from typing import Optional
-from typing import Sequence
 
 import torch
 import torch.nn as nn
@@ -72,12 +71,12 @@ class ConvPixelShuffleHead(nn.Module):
         n_embedding: int = 256,
         hidden_channels: Optional[int] = None,
         up_factor: int = 2,
-        token_shape: Sequence[int] = (TOKEN_GRID_W, TOKEN_GRID_H),
     ) -> None:
         super().__init__()
         self.n_features = n_features
         self.n_output = n_output
-        self.map_w, self.map_h = tuple(int(v) for v in token_shape)
+        self.map_w = TOKEN_GRID_W
+        self.map_h = TOKEN_GRID_H
 
         hidden = int(hidden_channels or n_features)
         self.gate_layer = nn.Linear(n_embedding, n_features, bias=True)
@@ -148,12 +147,6 @@ class Transformer(BaseTransformer):
         wave_length: float = 0.1,
         use_time: bool = True,
         head_hidden_channels: Optional[int] = None,
-        raw_spatial_size: Sequence[int] = (32, 64),
-        coord_source_path: str | None = None,
-        drop_last_latitude: bool = False,
-        final_interpolation: bool = False,
-        window_size: Sequence[int] | None = None,
-        use_shift: bool = False,
     ) -> None:
         super().__init__(
             n_input=n_input,
@@ -167,19 +160,12 @@ class Transformer(BaseTransformer):
             rope_alpha=rope_alpha,
             wave_length=wave_length,
             use_time=use_time,
-            raw_spatial_size=raw_spatial_size,
-            coord_source_path=coord_source_path,
-            drop_last_latitude=drop_last_latitude,
-            final_interpolation=final_interpolation,
-            window_size=window_size,
-            use_shift=use_shift,
         )
         self.head = ConvPixelShuffleHead(
             n_features=n_features,
             n_output=n_output,
             n_embedding=n_embedding,
             hidden_channels=head_hidden_channels,
-            token_shape=self.token_shape,
         )
 
 
@@ -196,12 +182,6 @@ def get_net(
     n_embedding=256,
     wave_length=0.1,
     head_hidden_channels=None,
-    raw_spatial_size=(32, 64),
-    coord_source_path=None,
-    drop_last_latitude=False,
-    final_interpolation=False,
-    window_size=None,
-    use_shift=False,
     device=None,
     dtype=torch.float32,
 ):
@@ -218,12 +198,6 @@ def get_net(
         n_embedding=n_embedding,
         wave_length=wave_length,
         head_hidden_channels=head_hidden_channels,
-        raw_spatial_size=raw_spatial_size,
-        coord_source_path=coord_source_path,
-        drop_last_latitude=drop_last_latitude,
-        final_interpolation=final_interpolation,
-        window_size=window_size,
-        use_shift=use_shift,
     )
     if device is None:
         device = torch.device("cpu")

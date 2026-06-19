@@ -222,10 +222,14 @@ def load_forecast_model(
             f"Loading checkpoint from {cfg.ckpt_path}"
         )
         # Load the checkpoint state dict to CPU
+        # weights_only=False is needed because checkpoints
+        # may contain OmegaConf ListConfig / DictConfig
+        # objects that the strict weights_only loader rejects
+        # in PyTorch >= 2.6.
         checkpoint = torch.load(
             cfg.ckpt_path,
             map_location='cpu',
-            weights_only=True,
+            weights_only=False,
         )
         state_dict = _prepare_checkpoint_state_dict(
             checkpoint=checkpoint,

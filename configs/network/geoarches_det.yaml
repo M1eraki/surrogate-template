@@ -32,5 +32,5 @@ mlp_ratio: 4.0
 spatial_pos_encoding: spherical_rope
 rope_max_l: 7
 rope_alpha: 0.025
+raw_spatial_size: [32, 64]
 coord_source_path: ${data.train_path}
-drop_last_latitude: true

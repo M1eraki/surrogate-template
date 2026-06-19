@@ -39,7 +39,6 @@ except ImportError:  # pragma: no cover
 __all__ = [
     "SphericalRopeLayer",
     "build_stage_mesh_features",
-    "resolve_raw_spatial_size",
 ]
 
 
@@ -144,7 +143,6 @@ def _resolve_lat_lon_values(
         coord_source_path: Optional[str],
         latitude_name: str,
         longitude_name: str,
-        drop_last_latitude: bool = False,
 ) -> tuple[np.ndarray, np.ndarray]:
     r'''Resolve raw-grid latitude and longitude degree coordinates.'''
     raw_lat, raw_lon = (
@@ -161,8 +159,6 @@ def _resolve_lat_lon_values(
             raw_lon,
             dtype=np.float64,
         )
-        if drop_last_latitude and lat_deg.size % 2:
-            lat_deg = lat_deg[:-1]
         return lat_deg, lon_deg
 
     lat_deg, lon_deg = _read_lat_lon_from_zarr(
@@ -176,26 +172,7 @@ def _resolve_lat_lon_values(
             f"raw_spatial_size={raw_spatial_size}: got "
             f"latitude={lat_deg.size}, longitude={lon_deg.size}."
         )
-    if drop_last_latitude and lat_deg.size % 2:
-        lat_deg = lat_deg[:-1]
     return lat_deg, lon_deg
-
-
-def resolve_raw_spatial_size(
-        raw_spatial_size: tuple[int, int] = (32, 64),
-        coord_source_path: Optional[str] = None,
-        latitude_name: str = "latitude",
-        longitude_name: str = "longitude",
-) -> tuple[int, int]:
-    r'''Resolve raw `(latitude, longitude)` size, preferring zarr coords.'''
-    if coord_source_path is None:
-        return tuple(int(v) for v in raw_spatial_size)
-    lat_deg, lon_deg = _read_lat_lon_from_zarr(
-        coord_source_path=coord_source_path,
-        latitude_name=latitude_name,
-        longitude_name=longitude_name,
-    )
-    return int(lat_deg.size), int(lon_deg.size)
 
 
 def build_stage_coords(
@@ -203,7 +180,6 @@ def build_stage_coords(
         coord_source_path: Optional[str] = None,
         latitude_name: str = "latitude",
         longitude_name: str = "longitude",
-        drop_last_latitude: bool = False,
 ) -> tuple[torch.Tensor, torch.Tensor]:
     r'''Build spherical coordinates for the two spatial stages.'''
     lat_deg, lon_deg = _resolve_lat_lon_values(
@@ -211,7 +187,6 @@ def build_stage_coords(
         coord_source_path=coord_source_path,
         latitude_name=latitude_name,
         longitude_name=longitude_name,
-        drop_last_latitude=drop_last_latitude,
     )
 
     colat = np.deg2rad(90.0 - lat_deg)
@@ -262,7 +237,6 @@ def build_stage_mesh_features(
         coord_source_path: Optional[str] = None,
         latitude_name: str = "latitude",
         longitude_name: str = "longitude",
-        drop_last_latitude: bool = False,
 ) -> tuple[torch.Tensor, torch.Tensor]:
     r'''Build harmonic mesh features for the two spatial stages.'''
     stage1_coords, stage2_coords = build_stage_coords(
@@ -270,7 +244,6 @@ def build_stage_mesh_features(
         coord_source_path=coord_source_path,
         latitude_name=latitude_name,
         longitude_name=longitude_name,
-        drop_last_latitude=drop_last_latitude,
     )
     if spatial_order == "lon_lat":
         stage1_coords = stage1_coords.transpose(0, 1).contiguous()
@@ -322,32 +295,10 @@ class SphericalRopeLayer(nn.Module):
 
     def _angles(
             self,
-            mesh_features: Optional[torch.Tensor] = None,
     ) -> tuple[torch.Tensor, torch.Tensor]:
-        if mesh_features is None:
-            mesh_features = self.mesh_features
-        mesh_features = mesh_features.to(
-            device=self.weights.device,
-            dtype=self.weights.dtype,
-        )
-        if mesh_features.ndim == 4:
-            angles = torch.einsum(
-                "lwtm,hmd->lwthd",
-                mesh_features,
-                self.weights,
-            )
-            angles = angles * self.alpha
-            cos = torch.cos(angles).permute(
-                0, 3, 1, 2, 4,
-            )
-            sin = torch.sin(angles).permute(
-                0, 3, 1, 2, 4,
-            )
-            return cos.unsqueeze(0), sin.unsqueeze(0)
-
         angles = torch.einsum(
             "nm,hmd->hnd",
-            mesh_features,
+            self.mesh_features,
             self.weights,
         )
         angles = angles * self.alpha
@@ -358,7 +309,6 @@ class SphericalRopeLayer(nn.Module):
     def forward(
             self,
             tensor: torch.Tensor,
-            mesh_features: Optional[torch.Tensor] = None,
     ) -> torch.Tensor:
         r'''Apply spherical rotary embedding to the last dimension.'''
         if tensor.shape[-1] != self.head_dim:
@@ -371,55 +321,11 @@ class SphericalRopeLayer(nn.Module):
                 f"Expected head dim {self.n_heads}, "
                 f"got {tensor.shape[1]}."
             )
-        if mesh_features is None and tensor.shape[-2] != self.mesh_features.shape[0]:
+        if tensor.shape[-2] != self.mesh_features.shape[0]:
             raise ValueError(
                 f"Expected token dim {self.mesh_features.shape[0]}, "
                 f"got {tensor.shape[-2]}."
             )
-
-        if mesh_features is not None:
-            mesh_features = mesh_features.float()
-            if mesh_features.ndim != 4:
-                raise ValueError(
-                    "Window mesh features must have shape "
-                    "(lon_windows, windows, tokens, features), got "
-                    f"{tuple(mesh_features.shape)}."
-                )
-            n_lon_windows = mesh_features.shape[0]
-            if tensor.shape[0] % n_lon_windows:
-                raise ValueError(
-                    "Batch-window dimension must be divisible by "
-                    f"n_lon_windows={n_lon_windows}, got {tensor.shape[0]}."
-                )
-            if tensor.shape[-3] != mesh_features.shape[1]:
-                raise ValueError(
-                    f"Expected window dim {mesh_features.shape[1]}, "
-                    f"got {tensor.shape[-3]}."
-                )
-            if tensor.shape[-2] != mesh_features.shape[2]:
-                raise ValueError(
-                    f"Expected token dim {mesh_features.shape[2]}, "
-                    f"got {tensor.shape[-2]}."
-                )
-            cos, sin = self._angles(mesh_features)
-            cos = cos.to(dtype=tensor.dtype, device=tensor.device)
-            sin = sin.to(dtype=tensor.dtype, device=tensor.device)
-            batch_groups = tensor.shape[0] // n_lon_windows
-            tensor_view = tensor.view(
-                batch_groups,
-                n_lon_windows,
-                self.n_heads,
-                tensor.shape[-3],
-                tensor.shape[-2],
-                self.head_dim,
-            )
-            x_even = tensor_view[..., 0::2]
-            x_odd = tensor_view[..., 1::2]
-            r_even = x_even * cos - x_odd * sin
-            r_odd = x_even * sin + x_odd * cos
-            return torch.stack(
-                [r_even, r_odd], dim=-1,
-            ).reshape_as(tensor_view).reshape_as(tensor)
 
         cos, sin = self._angles()
         cos = cos.to(dtype=tensor.dtype, device=tensor.device)

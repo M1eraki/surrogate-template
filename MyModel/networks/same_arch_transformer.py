@@ -51,12 +51,6 @@ class SameArchTransformer(torch.nn.Module):
             n_embedding: int = 256,
             wave_length: float = 0.1,
             head_hidden_channels: int | None = None,
-            raw_spatial_size: Sequence[int] = (32, 64),
-            coord_source_path: str | None = None,
-            drop_last_latitude: bool = False,
-            final_interpolation: bool = False,
-            window_size: Sequence[int] | None = None,
-            use_shift: bool = False,
     ) -> None:
         super().__init__()
         self.level_variable_indices = tuple(level_variable_indices)
@@ -92,12 +86,6 @@ class SameArchTransformer(torch.nn.Module):
             n_embedding=n_embedding,
             wave_length=wave_length,
             head_hidden_channels=head_hidden_channels,
-            raw_spatial_size=raw_spatial_size,
-            coord_source_path=coord_source_path,
-            drop_last_latitude=drop_last_latitude,
-            final_interpolation=final_interpolation,
-            window_size=window_size,
-            use_shift=use_shift,
             device=torch.device("cpu"),
             dtype=torch.float32,
         )

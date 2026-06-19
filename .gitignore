@@ -38,3 +38,22 @@ venv/
 
 # Local isolated workspaces
 .worktrees/
+
+# Evaluation outputs: keep only Python scripts trackable.
+/evaluation
+/evaluation/**
+!/evaluation/
+!/evaluation/**/
+!/evaluation/*.py
+!/evaluation/**/*.py
+
+# Local generated training artifacts and scratch files.
+/flow_train_697067.err
+/forecast_XuanJi.sbatch
+/logs
+/logs/
+/prepare_flow_forecast_003_deterministic_variants.sbatch
+/test_demo
+/test_demo/
+/tests/
+/train_XuanJi.sbatch

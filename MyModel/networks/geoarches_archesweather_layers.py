@@ -664,7 +664,6 @@ class EarthAttention3D(nn.Module):
             self,
             x: torch.Tensor,
             mask: Optional[torch.Tensor] = None,
-            rope_mesh_features: Optional[torch.Tensor] = None,
     ) -> torch.Tensor:
         batch_windows, n_windows, n_tokens, channels = x.shape
         qkv = self.qkv(x).reshape(
@@ -678,14 +677,8 @@ class EarthAttention3D(nn.Module):
         query, key, value = qkv[0], qkv[1], qkv[2]
 
         if self.spatial_pos_encoding == "spherical_rope":
-            query = self.rope(
-                query,
-                mesh_features=rope_mesh_features,
-            )
-            key = self.rope(
-                key,
-                mesh_features=rope_mesh_features,
-            )
+            query = self.rope(query)
+            key = self.rope(key)
 
         query = query * self.scale
         attn = query @ key.transpose(-2, -1)
@@ -764,9 +757,8 @@ class EarthSpecificBlock(nn.Module):
             (2, 6, 12)
             if window_size is None else window_size
         )
-        window_size = tuple(int(v) for v in window_size)
         shift_size = (
-            tuple(int(v) // 2 for v in window_size)
+            (1, 3, 5)
             if shift_size is None else shift_size
         )
         self.dim = int(dim)
@@ -774,7 +766,7 @@ class EarthSpecificBlock(nn.Module):
             int(v) for v in input_resolution
         )
         self.num_heads = int(num_heads)
-        self.window_size = window_size
+        self.window_size = tuple(int(v) for v in window_size)
         self.shift_size = tuple(int(v) for v in shift_size)
         self.mlp_ratio = float(mlp_ratio)
         self.roll_type = int(roll_type)
@@ -821,20 +813,6 @@ class EarthSpecificBlock(nn.Module):
         shift_pl, shift_lat, shift_lon = self.shift_size
         self.roll = self.roll_type > 0
         self.register_buffer("attn_mask", None)
-        if spatial_pos_encoding == "spherical_rope":
-            self.register_buffer(
-                "rope_window_mesh_features",
-                self._build_rope_window_mesh_features(
-                    rope_mesh_features,
-                ),
-                persistent=False,
-            )
-        else:
-            self.register_buffer(
-                "rope_window_mesh_features",
-                None,
-                persistent=False,
-            )
 
         if axis_attn:
             try:
@@ -862,56 +840,6 @@ class EarthSpecificBlock(nn.Module):
                 num_dimensions=1,
                 sum_axial_out=True,
             )
-
-    def _build_rope_window_mesh_features(
-            self,
-            rope_mesh_features: Optional[torch.Tensor],
-    ) -> torch.Tensor:
-        r'''Partition full-stage RoPE mesh features into local windows.'''
-        if rope_mesh_features is None:
-            raise ValueError(
-                "rope_mesh_features must be provided for spherical_rope."
-            )
-        pl_size, lat_size, lon_size = self.input_resolution
-        expected_tokens = lat_size * lon_size
-        if rope_mesh_features.shape[0] != expected_tokens:
-            raise ValueError(
-                "Stage RoPE mesh size does not match input_resolution: "
-                f"got {rope_mesh_features.shape[0]}, expected "
-                f"{expected_tokens}."
-            )
-        mesh = rope_mesh_features.view(
-            lat_size,
-            lon_size,
-            -1,
-        )
-        mesh = mesh.unsqueeze(0).expand(
-            pl_size,
-            -1,
-            -1,
-            -1,
-        ).unsqueeze(0)
-        mesh = self.pad(
-            mesh.permute(0, 4, 1, 2, 3),
-        ).permute(0, 2, 3, 4, 1)
-        if self.roll:
-            shift_pl, shift_lat, shift_lon = self.shift_size
-            mesh = torch.roll(
-                mesh,
-                shifts=(-shift_pl, -shift_lat, -shift_lon),
-                dims=(1, 2, 3),
-            )
-        mesh_windows = window_partition(
-            mesh,
-            self.window_size,
-        )
-        win_pl, win_lat, win_lon = self.window_size
-        return mesh_windows.view(
-            mesh_windows.shape[0],
-            mesh_windows.shape[1],
-            win_pl * win_lat * win_lon,
-            -1,
-        )
 
     def forward(
             self,
@@ -972,7 +900,6 @@ class EarthSpecificBlock(nn.Module):
         attn_windows = self.attn(
             x_windows,
             mask=self.attn_mask,
-            rope_mesh_features=self.rope_window_mesh_features,
         )
         attn_windows = attn_windows.view(
             attn_windows.shape[0],
