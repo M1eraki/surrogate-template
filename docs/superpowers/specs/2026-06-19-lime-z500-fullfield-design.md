@@ -37,6 +37,17 @@ bash evaluation/lime/run_lime_forecasts_tmux.sh --overwrite
 - Create `lightning.fabric.Fabric`.
 - Call `load_forecast_model`.
 
+Default model-loading options:
+
+```text
+training_run_dir = data/models/flow_train_003
+ckpt_path         = data/models/flow_train_003/best.ckpt
+load_ema          = true
+precision         = 32-true
+```
+
+The CLI should allow overriding these defaults, but the default run should load `data/models/flow_train_003/best.ckpt` with EMA weights and 32-bit precision.
+
 The flow model predicts residuals internally, but `ForecastModel.advance(n=1)` returns `result["truth"]`, which is the complete next state. The script must extract Z500 from `result["truth"]`, not from a raw residual.
 
 For each blocking event:
@@ -64,6 +75,19 @@ The same seed at the same member index must be used for:
 - every perturbed system member `m`.
 
 This avoids mixing stochastic ODE noise into perturbation differences.
+
+### Multi-GPU Acceleration
+
+The forecast jobs are independent across events, baseline systems, perturbation samples, and members. When multiple GPUs are requested, the script should use task-level parallelism instead of DDP over one forecast:
+
+- parse `--devices` as either an integer count or comma-separated GPU IDs;
+- launch one worker process per GPU;
+- each worker loads the same model checkpoint on its assigned GPU;
+- split independent forecast tasks across workers;
+- preserve the same ordered member seed policy for every baseline and perturbed system;
+- write results without races by either returning arrays to the parent process for assembly or writing per-worker temporary outputs that the parent merges.
+
+The single-GPU path remains the default and must produce the same zarr schema as the multi-GPU path. Multi-GPU parallelism is an acceleration option only; it must not change numerical meaning, sample ordering, seed ordering, or output dimensions.
 
 ## Forecast Output
 
@@ -303,20 +327,23 @@ Add unit tests that do not require loading the real model:
 2. Seed policy:
    - uses a dummy stochastic model to verify baseline and perturbed forecasts reuse the same ordered member seeds.
 
-3. Feature construction:
+3. Task partitioning:
+   - verifies a multi-device task partition preserves sample ordering and covers every baseline and perturbed forecast task exactly once.
+
+4. Feature construction:
    - verifies standardized perturbed initial states are used for model features;
    - verifies multi-level variables are represented by level sums in the linear predictor;
    - verifies beta remains one scalar per variable.
 
-4. Distance and weights:
+5. Distance and weights:
    - verifies `distance_i = ||delta_i||`;
    - verifies `+delta` and `-delta` have the same distance and same weight.
 
-5. Ridge fitting:
+6. Ridge fitting:
    - synthetic data with known coefficients recovers `beta(event, lead_day, variable)`;
    - verifies intercept is a spatial field.
 
-6. Visualization:
+7. Visualization:
    - builds a tiny synthetic beta zarr and verifies the expected PNG files are written.
 
 ## Operational Notes
