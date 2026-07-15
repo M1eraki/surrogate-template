@@ -1,0 +1,27 @@
+_target_: MyModel.modules.SameArchDetCRPSTrainModule
+
+state_key: ${data.state_variables.0}
+pipeline_key: state
+lat_weights_path: ${data.stats_path}
+lat_weights_key: lat_weights
+latitude_dim: -1
+
+# CRPS ensemble policy:
+# - DDP/world_size > 1: one local member per GPU, gathered globally.
+# - Single GPU: generate two local members.
+single_gpu_ens: 2
+crps_alpha: 0.95
+
+# Deterministic warm-start. Only network weights are copied;
+# optimizer and scheduler start from scratch.
+det_ckpt_path: data/models/det_train_001/best.ckpt
+load_det_ema: true
+tokenizer_noise_init: zero
+
+lr: 3.0e-4
+betas: [0.9, 0.99]
+lr_warmup_steps: 50000
+total_steps: 300000
+weight_decay: 5.0e-2
+ema_rate: 0.98
+epsilon: 1.0e-8

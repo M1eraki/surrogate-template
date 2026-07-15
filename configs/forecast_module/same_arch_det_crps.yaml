@@ -1,0 +1,4 @@
+_target_: MyModel.modules.SameArchDetCRPSForecastModule
+
+state_key: ${data.state_variables.0}
+pipeline_key: state

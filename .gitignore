@@ -38,6 +38,8 @@ venv/
 
 # Local isolated workspaces
 .worktrees/
+/.codex
+/.codex/
 
 # Evaluation outputs: keep only Python scripts trackable.
 /evaluation

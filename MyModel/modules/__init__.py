@@ -14,6 +14,12 @@ from .same_arch_flow_crps_train_module import (
 from .same_arch_flow_train_module import (
     SameArchFlowTrainModule,
 )
+from .same_arch_det_crps_forecast_module import (
+    SameArchDetCRPSForecastModule,
+)
+from .same_arch_det_crps_train_module import (
+    SameArchDetCRPSTrainModule,
+)
 from .same_arch_forecast_module import SameArchForecastModule
 from .same_arch_train_module import SameArchTrainModule
 from .single_state_residual import (
@@ -30,6 +36,8 @@ __all__ = [
     "SameArchFlowCRPSTrainModule",
     "SameArchFlowForecastModule",
     "SameArchFlowTrainModule",
+    "SameArchDetCRPSForecastModule",
+    "SameArchDetCRPSTrainModule",
     "SameArchForecastModule",
     "SameArchTrainModule",
     "SingleStateResidualForecastModule",
