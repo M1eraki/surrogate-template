@@ -16,8 +16,17 @@ import torch
 import torch.nn as nn
 
 # Internal modules
-from .transformer import RandomFourierEmbedding, Tokenizer, TransformerBlock
+from .geoarches_spherical_rope import (
+    build_stage1_mesh_from_zarr,
+    build_stage_mesh_features,
+)
+from .transformer import (
+    RandomFourierEmbedding,
+    Tokenizer,
+    get_spherical_features,
+)
 from .transformer_conv_pixelshuffle import ConvPixelShuffleHead
+from .transformer_unet import StageTransformerBlock
 
 
 main_logger = logging.getLogger(__name__)
@@ -28,9 +37,6 @@ __all__ = [
     "BranchFusionFlowTransformer",
     "BranchFusionTransformer",
 ]
-
-
-TOKEN_COUNT = 32 * 16
 
 
 def _normalize_indices(
@@ -121,8 +127,8 @@ class BranchTransformerEncoder(nn.Module):
             n_heads: int,
             n_embedding: int,
             mult: int,
-            rope_max_l: int,
             rope_alpha: float,
+            mesh_features: torch.Tensor,
     ) -> None:
         super().__init__()
         self.tokenizer = Tokenizer(
@@ -130,12 +136,12 @@ class BranchTransformerEncoder(nn.Module):
             n_features=n_features,
         )
         self.blocks = nn.ModuleList([
-            TransformerBlock(
+            StageTransformerBlock(
                 n_features=n_features,
                 n_heads=n_heads,
                 n_embedding=n_embedding,
+                mesh_features=mesh_features,
                 mult=mult,
-                rope_max_l=rope_max_l,
                 rope_alpha=rope_alpha,
             )
             for _ in range(int(n_blocks))
@@ -162,17 +168,17 @@ class FusionTransformer(nn.Module):
             n_heads: int,
             n_embedding: int,
             mult: int,
-            rope_max_l: int,
             rope_alpha: float,
+            mesh_features: torch.Tensor,
     ) -> None:
         super().__init__()
         self.blocks = nn.ModuleList([
-            TransformerBlock(
+            StageTransformerBlock(
                 n_features=n_features,
                 n_heads=n_heads,
                 n_embedding=n_embedding,
+                mesh_features=mesh_features,
                 mult=mult,
-                rope_max_l=rope_max_l,
                 rope_alpha=rope_alpha,
             )
             for _ in range(int(n_blocks))
@@ -212,6 +218,13 @@ class BranchFusionTransformer(nn.Module):
             use_time: bool = False,
             wave_length: float = 0.1,
             head_hidden_channels: int | None = None,
+            use_branch_skip: bool = False,
+            coord_source_path: str | None = None,
+            coord_variable: str = "truth",
+            latitude_name: str = "latitude",
+            longitude_name: str = "longitude",
+            raw_spatial_size: Sequence[int] = (32, 64),
+            spatial_order: str = "lon_lat",
     ) -> None:
         super().__init__()
         self.n_level_variables = int(n_level_variables)
@@ -241,6 +254,51 @@ class BranchFusionTransformer(nn.Module):
             )
         self.n_embedding = int(n_embedding)
         self.use_time = bool(use_time)
+        self.use_branch_skip = bool(use_branch_skip)
+
+        if coord_source_path is not None:
+            grid_spec = build_stage1_mesh_from_zarr(
+                coord_source_path=coord_source_path,
+                data_variable=coord_variable,
+                max_l=int(rope_max_l),
+                latitude_name=latitude_name,
+                longitude_name=longitude_name,
+            )
+            mesh_features = grid_spec.mesh_features
+            self.raw_spatial_shape = grid_spec.raw_spatial_shape
+            self.token_spatial_shape = grid_spec.token_spatial_shape
+            self.spatial_order = grid_spec.spatial_order
+        else:
+            raw_lat, raw_lon = tuple(
+                int(v) for v in raw_spatial_size
+            )
+            if (
+                    (raw_lat, raw_lon) == (32, 64)
+                    and spatial_order == "lon_lat"
+            ):
+                mesh_features = get_spherical_features(
+                    max_l=int(rope_max_l)
+                )
+            else:
+                stage1_mesh, _ = build_stage_mesh_features(
+                    raw_spatial_size=(raw_lat, raw_lon),
+                    max_l=int(rope_max_l),
+                    spatial_order=spatial_order,
+                )
+                mesh_features = stage1_mesh
+            if spatial_order == "lon_lat":
+                self.raw_spatial_shape = (raw_lon, raw_lat)
+            elif spatial_order == "lat_lon":
+                self.raw_spatial_shape = (raw_lat, raw_lon)
+            else:
+                raise ValueError(
+                    f"Unsupported spatial_order={spatial_order!r}."
+                )
+            self.token_spatial_shape = tuple(
+                size // 2 for size in self.raw_spatial_shape
+            )
+            self.spatial_order = spatial_order
+        self.token_count = int(mesh_features.shape[0])
 
         self.surface_encoder = BranchTransformerEncoder(
             n_input=self.surface_input_channels,
@@ -249,8 +307,8 @@ class BranchFusionTransformer(nn.Module):
             n_heads=branch_heads,
             n_embedding=n_embedding,
             mult=mult,
-            rope_max_l=rope_max_l,
             rope_alpha=rope_alpha,
+            mesh_features=mesh_features,
         )
         self.level_encoders = nn.ModuleList([
             BranchTransformerEncoder(
@@ -260,8 +318,8 @@ class BranchFusionTransformer(nn.Module):
                 n_heads=branch_heads,
                 n_embedding=n_embedding,
                 mult=mult,
-                rope_max_l=rope_max_l,
                 rope_alpha=rope_alpha,
+                mesh_features=mesh_features,
             )
             for _ in range(self.n_level_variables)
         ])
@@ -283,14 +341,15 @@ class BranchFusionTransformer(nn.Module):
             n_heads=fusion_heads,
             n_embedding=n_embedding,
             mult=mult,
-            rope_max_l=rope_max_l,
             rope_alpha=rope_alpha,
+            mesh_features=mesh_features,
         )
         self.surface_head = ConvPixelShuffleHead(
             n_features=self.branch_features,
             n_output=self.surface_output_channels,
             n_embedding=n_embedding,
             hidden_channels=head_hidden_channels,
+            token_grid_shape=self.token_spatial_shape,
         )
         self.level_heads = nn.ModuleList([
             ConvPixelShuffleHead(
@@ -298,6 +357,7 @@ class BranchFusionTransformer(nn.Module):
                 n_output=self.level_output_channels,
                 n_embedding=n_embedding,
                 hidden_channels=head_hidden_channels,
+                token_grid_shape=self.token_spatial_shape,
             )
             for _ in range(self.n_level_variables)
         ])
@@ -361,6 +421,18 @@ class BranchFusionTransformer(nn.Module):
                 f"x_sfc has {x_sfc.shape[1]} channels, "
                 f"expected {self.surface_input_channels}."
             )
+        if tuple(x_lev.shape[-2:]) != self.raw_spatial_shape:
+            raise ValueError(
+                "x_lev expected spatial shape "
+                f"{self.raw_spatial_shape} ({self.spatial_order}), got "
+                f"{tuple(x_lev.shape[-2:])}."
+            )
+        if tuple(x_sfc.shape[-2:]) != self.raw_spatial_shape:
+            raise ValueError(
+                "x_sfc expected spatial shape "
+                f"{self.raw_spatial_shape} ({self.spatial_order}), got "
+                f"{tuple(x_sfc.shape[-2:])}."
+            )
 
         batch_size = int(x_lev.size(0))
         embedding = self._get_embedding(
@@ -370,26 +442,31 @@ class BranchFusionTransformer(nn.Module):
             dtype=x_lev.dtype,
         )
         surface_tokens = self.surface_encoder(x_sfc, embedding)
-        if surface_tokens.shape[1] != TOKEN_COUNT:
+        if surface_tokens.shape[1] != self.token_count:
             raise ValueError(
                 f"Surface token count mismatch: expected "
-                f"{TOKEN_COUNT}, got {surface_tokens.shape[1]}."
+                f"{self.token_count}, got {surface_tokens.shape[1]}."
             )
 
         level_tokens = []
         for idx_var, encoder in enumerate(self.level_encoders):
             tokens = encoder(x_lev[:, idx_var], embedding)
-            if tokens.shape[1] != TOKEN_COUNT:
+            if tokens.shape[1] != self.token_count:
                 raise ValueError(
                     f"Level branch {idx_var} token count mismatch: "
-                    f"expected {TOKEN_COUNT}, got {tokens.shape[1]}."
+                    f"expected {self.token_count}, got {tokens.shape[1]}."
                 )
             level_tokens.append(tokens)
 
-        fused_tokens = torch.cat([surface_tokens] + level_tokens, dim=-1)
-        fused_tokens = self.proj(fused_tokens)
+        branch_tokens = torch.cat(
+            [surface_tokens] + level_tokens,
+            dim=-1,
+        )
+        fused_tokens = self.proj(branch_tokens)
         fused_tokens = self.fusion_transformer(fused_tokens, embedding)
         fused_tokens = self.deproj(fused_tokens)
+        if self.use_branch_skip:
+            fused_tokens = fused_tokens + branch_tokens
         fused_splits = torch.split(
             fused_tokens,
             self.branch_features,
@@ -431,6 +508,13 @@ class BranchFusionDetTransformer(nn.Module):
             n_embedding: int = 256,
             wave_length: float = 0.1,
             head_hidden_channels: int | None = None,
+            use_branch_skip: bool = False,
+            coord_source_path: str | None = None,
+            coord_variable: str = "truth",
+            latitude_name: str = "latitude",
+            longitude_name: str = "longitude",
+            raw_spatial_size: Sequence[int] = (32, 64),
+            spatial_order: str = "lon_lat",
     ) -> None:
         super().__init__()
         self.level_variable_indices = _normalize_indices(
@@ -470,6 +554,13 @@ class BranchFusionDetTransformer(nn.Module):
             n_embedding=n_embedding,
             wave_length=wave_length,
             head_hidden_channels=head_hidden_channels,
+            use_branch_skip=use_branch_skip,
+            coord_source_path=coord_source_path,
+            coord_variable=coord_variable,
+            latitude_name=latitude_name,
+            longitude_name=longitude_name,
+            raw_spatial_size=raw_spatial_size,
+            spatial_order=spatial_order,
         )
 
     def forward(
@@ -516,6 +607,13 @@ class BranchFusionFlowTransformer(nn.Module):
             n_embedding: int = 256,
             wave_length: float = 0.1,
             head_hidden_channels: int | None = None,
+            use_branch_skip: bool = False,
+            coord_source_path: str | None = None,
+            coord_variable: str = "truth",
+            latitude_name: str = "latitude",
+            longitude_name: str = "longitude",
+            raw_spatial_size: Sequence[int] = (32, 64),
+            spatial_order: str = "lon_lat",
     ) -> None:
         super().__init__()
         self.level_variable_indices = _normalize_indices(
@@ -555,6 +653,13 @@ class BranchFusionFlowTransformer(nn.Module):
             n_embedding=n_embedding,
             wave_length=wave_length,
             head_hidden_channels=head_hidden_channels,
+            use_branch_skip=use_branch_skip,
+            coord_source_path=coord_source_path,
+            coord_variable=coord_variable,
+            latitude_name=latitude_name,
+            longitude_name=longitude_name,
+            raw_spatial_size=raw_spatial_size,
+            spatial_order=spatial_order,
         )
 
     def forward(

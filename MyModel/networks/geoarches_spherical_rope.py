@@ -7,6 +7,7 @@
 
 r'''Spherical rotary positional encoding utilities vendored from geoarches.'''
 
+from dataclasses import dataclass
 from typing import Optional
 
 import numpy as np
@@ -38,8 +39,20 @@ except ImportError:  # pragma: no cover
 
 __all__ = [
     "SphericalRopeLayer",
+    "StageMeshSpec",
+    "build_stage1_mesh_from_zarr",
     "build_stage_mesh_features",
 ]
+
+
+@dataclass(frozen=True)
+class StageMeshSpec:
+    r'''Coordinate-derived metadata for one tokenized spatial stage.'''
+
+    mesh_features: torch.Tensor
+    raw_spatial_shape: tuple[int, int]
+    token_spatial_shape: tuple[int, int]
+    spatial_order: str
 
 
 def real_spherical_harmonics(
@@ -261,6 +274,67 @@ def build_stage_mesh_features(
         stage2_flat, max_l=max_l,
     )
     return stage1_mesh, stage2_mesh
+
+
+def build_stage1_mesh_from_zarr(
+        coord_source_path: str,
+        data_variable: str,
+        max_l: int = 7,
+        latitude_name: str = "latitude",
+        longitude_name: str = "longitude",
+) -> StageMeshSpec:
+    r'''Build tokenizer-grid spherical features from named Zarr coordinates.'''
+    lat_deg, lon_deg = _read_lat_lon_from_zarr(
+        coord_source_path=coord_source_path,
+        latitude_name=latitude_name,
+        longitude_name=longitude_name,
+    )
+    with xr.open_zarr(coord_source_path) as ds:
+        if data_variable not in ds:
+            raise KeyError(
+                f"Data variable {data_variable!r} is missing from "
+                f"{coord_source_path}."
+            )
+        spatial_dims = tuple(ds[data_variable].dims[-2:])
+
+    if spatial_dims == (longitude_name, latitude_name):
+        spatial_order = "lon_lat"
+        raw_spatial_shape = (int(lon_deg.size), int(lat_deg.size))
+    elif spatial_dims == (latitude_name, longitude_name):
+        spatial_order = "lat_lon"
+        raw_spatial_shape = (int(lat_deg.size), int(lon_deg.size))
+    else:
+        raise ValueError(
+            f"Expected the final dimensions of {data_variable!r} to be "
+            f"({longitude_name!r}, {latitude_name!r}) or "
+            f"({latitude_name!r}, {longitude_name!r}), got "
+            f"{spatial_dims}."
+        )
+
+    colat = np.deg2rad(90.0 - lat_deg)
+    lon = np.deg2rad(lon_deg)
+    colat2d, lon2d = np.meshgrid(colat, lon, indexing="ij")
+    raw_coords = torch.stack(
+        [torch.from_numpy(colat2d), torch.from_numpy(lon2d)],
+        dim=-1,
+    ).float()
+    stage1_coords = pool_sphere_coords_2x2(raw_coords)
+    if spatial_order == "lon_lat":
+        stage1_coords = stage1_coords.transpose(0, 1).contiguous()
+
+    token_spatial_shape = tuple(
+        int(size) for size in stage1_coords.shape[:2]
+    )
+    mesh_features = get_spherical_features_from_coords(
+        stage1_coords.reshape(-1, 2),
+        max_l=max_l,
+    )
+    return StageMeshSpec(
+        mesh_features=mesh_features,
+        raw_spatial_shape=raw_spatial_shape,
+        token_spatial_shape=token_spatial_shape,
+        spatial_order=spatial_order,
+    )
 
 
 class SphericalRopeLayer(nn.Module):

@@ -8,7 +8,7 @@ linear decoder head with a Conv2d + PixelShuffle decoder initialized via ICNR.
 
 from __future__ import annotations
 
-from typing import Optional
+from typing import Optional, Sequence
 
 import torch
 import torch.nn as nn
@@ -71,12 +71,23 @@ class ConvPixelShuffleHead(nn.Module):
         n_embedding: int = 256,
         hidden_channels: Optional[int] = None,
         up_factor: int = 2,
+        token_grid_shape: Sequence[int] = (
+            TOKEN_GRID_W,
+            TOKEN_GRID_H,
+        ),
     ) -> None:
         super().__init__()
+        token_grid_shape = tuple(int(v) for v in token_grid_shape)
+        if len(token_grid_shape) != 2 or any(
+                size <= 0 for size in token_grid_shape
+        ):
+            raise ValueError(
+                "token_grid_shape must contain two positive values, "
+                f"got {token_grid_shape}."
+            )
         self.n_features = n_features
         self.n_output = n_output
-        self.map_w = TOKEN_GRID_W
-        self.map_h = TOKEN_GRID_H
+        self.map_w, self.map_h = token_grid_shape
 
         hidden = int(hidden_channels or n_features)
         self.gate_layer = nn.Linear(n_embedding, n_features, bias=True)
@@ -119,6 +130,13 @@ class ConvPixelShuffleHead(nn.Module):
 
         gate_tensor = self.gate_layer(embedding).unsqueeze(1)
         in_normed = self.in_norm(in_tensor) * gate_tensor
+        expected_tokens = self.map_w * self.map_h
+        if in_normed.shape[1] != expected_tokens:
+            raise ValueError(
+                f"Expected {expected_tokens} tokens for grid "
+                f"{(self.map_w, self.map_h)}, got "
+                f"{in_normed.shape[1]}."
+            )
         lowres_map = rearrange(
             in_normed,
             "b (w h) c -> b c w h",

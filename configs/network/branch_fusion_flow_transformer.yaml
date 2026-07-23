@@ -7,9 +7,10 @@ level_count: 13
 branch_features: 192
 branch_blocks: 8
 fusion_blocks: 8
-fusion_hidden_features: 768
+fusion_hidden_features: 1024
 branch_heads: 8
 fusion_heads: 8
+use_branch_skip: true
 mult: 2
 rope_max_l: 7
 rope_alpha: 0.025
@@ -17,3 +18,8 @@ use_time: true
 n_embedding: 256
 wave_length: 0.1
 head_hidden_channels: null
+
+coord_source_path: ${data.train_path}
+coord_variable: ${data.state_variables.0}
+latitude_name: latitude
+longitude_name: longitude
