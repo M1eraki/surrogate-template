@@ -7,9 +7,11 @@ lat_weights_key: lat_weights
 latitude_dim: -1
 
 # CRPS ensemble policy:
-# - DDP/world_size > 1: one local member per GPU, gathered globally.
+# - DDP/world_size > 1: generate ddp_local_ens local members per GPU,
+#   gathered globally. Global ensemble size = world_size * ddp_local_ens.
 # - Single GPU: generate two local members.
 single_gpu_ens: 2
+ddp_local_ens: 1
 crps_alpha: 0.95
 
 # Deterministic warm-start. Only network weights are copied;
