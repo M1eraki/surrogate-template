@@ -9,6 +9,7 @@ import subprocess
 import sys
 
 from omegaconf import DictConfig, OmegaConf
+import pytest
 
 
 ROOT = Path(__file__).resolve().parents[1]
@@ -70,3 +71,30 @@ def test_existing_baseline_experiments_are_unchanged() -> None:
         "MyModel.networks.SameArchTransformer"
     )
     assert flow.network._target_ == "MyModel.networks.SameArchTransformer"
+
+
+@pytest.mark.parametrize(
+    ("script_name", "experiment"),
+    [
+        (
+            "submit_det_lon_circular_train.sh",
+            "same_arch_det_lon_circular_train",
+        ),
+        (
+            "submit_flow_lon_circular_train.sh",
+            "same_arch_flow_lon_circular_train",
+        ),
+    ],
+)
+def test_submit_script_selects_variant_and_explicit_seed(
+        script_name: str,
+        experiment: str,
+) -> None:
+    script_path = ROOT / "scripts" / script_name
+    text = script_path.read_text()
+
+    assert f"experiments={experiment}" in text
+    assert 'SEED="${SEED:-42}"' in text
+    assert 'seed="${SEED}"' in text
+    assert 'CMD+=("$@")' in text
+    subprocess.run(["bash", "-n", str(script_path)], check=True)

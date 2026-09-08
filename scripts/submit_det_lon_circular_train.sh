@@ -1,0 +1,42 @@
+#!/usr/bin/env bash
+set -euo pipefail
+
+SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
+REPO_DIR="$(cd "${SCRIPT_DIR}/.." && pwd)"
+
+SESSION_NAME="${SESSION_NAME:-det_lon_circular_train_001}"
+EXP_NAME="${EXP_NAME:-det_lon_circular_train_001}"
+SEED="${SEED:-42}"
+
+TOTAL_STEPS="${TOTAL_STEPS:-500000}"
+BATCH_SIZE="${BATCH_SIZE:-8}"
+NUM_WORKERS="${NUM_WORKERS:-8}"
+
+TRAINER_ACCELERATOR="${TRAINER_ACCELERATOR:-gpu}"
+TRAINER_DEVICES="${TRAINER_DEVICES:-2}"
+TRAINER_STRATEGY="${TRAINER_STRATEGY:-ddp}"
+
+CKPT_PATH="${CKPT_PATH:-}"
+
+cd "${REPO_DIR}"
+
+CMD=(
+  bash scripts/run_train_tmux.sh
+  experiments=same_arch_det_lon_circular_train
+  exp_name="${EXP_NAME}"
+  seed="${SEED}"
+  train_module.total_steps="${TOTAL_STEPS}"
+  batch_size="${BATCH_SIZE}"
+  num_workers="${NUM_WORKERS}"
+  trainer.accelerator="${TRAINER_ACCELERATOR}"
+  trainer.devices="${TRAINER_DEVICES}"
+  trainer.strategy="${TRAINER_STRATEGY}"
+)
+
+if [[ -n "${CKPT_PATH}" ]]; then
+  CMD+=("ckpt_path=${CKPT_PATH}")
+fi
+
+CMD+=("$@")
+
+SESSION_NAME="${SESSION_NAME}" "${CMD[@]}"
