@@ -139,3 +139,39 @@ def test_up_convolution_retains_icnr_repeated_subkernels() -> None:
     assert torch.equal(kernels[:, 0], kernels[:, 1])
     assert torch.equal(kernels[:, 0], kernels[:, 2])
     assert torch.equal(kernels[:, 0], kernels[:, 3])
+
+
+def test_same_arch_circular_wrapper_preserves_public_contract() -> None:
+    from MyModel.networks.same_arch_transformer_lon_circular import (
+        SameArchTransformerLonCircular,
+    )
+    from MyModel.networks.transformer_conv_pixelshuffle_lon_circular import (
+        ConvPixelShuffleHead,
+    )
+
+    model = SameArchTransformerLonCircular(
+        n_input=8,
+        n_output=4,
+        level_variable_indices=(0,),
+        surface_variable_indices=(1,),
+        level_count=2,
+        n_blocks=1,
+        n_features=16,
+        n_heads=2,
+        mult=1,
+        use_time=True,
+        n_embedding=8,
+        head_hidden_channels=8,
+    ).eval()
+
+    output = model(
+        torch.randn(1, 8, 64, 32),
+        pseudo_time=torch.rand(1, 1),
+    )
+
+    assert output.shape == (1, 4, 64, 32)
+    assert model.n_input == 8
+    assert model.n_output == 4
+    assert model.level_variable_indices == (0,)
+    assert model.surface_variable_indices == (1,)
+    assert isinstance(model.model.head, ConvPixelShuffleHead)
