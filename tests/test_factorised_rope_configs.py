@@ -1,11 +1,14 @@
 from __future__ import annotations
 
 from functools import lru_cache
+import json
+import os
 from pathlib import Path
 import subprocess
 import sys
 
 from omegaconf import DictConfig, OmegaConf
+import pytest
 
 
 ROOT = Path(__file__).resolve().parents[1]
@@ -80,3 +83,66 @@ def test_existing_positional_experiments_keep_their_targets() -> None:
     assert longitude_latitude.network._target_ == (
         "MyModel.networks.SameArchLonRopeLatPETransformer"
     )
+
+
+@pytest.mark.parametrize(
+    "script_name, experiment",
+    [
+        (
+            "submit_det_factorised_rope_train.sh",
+            "same_arch_det_factorised_rope_train",
+        ),
+        (
+            "submit_flow_factorised_rope_train.sh",
+            "same_arch_flow_factorised_rope_train",
+        ),
+    ],
+)
+def test_factorised_launcher_routes_and_accepts_overrides(
+    tmp_path: Path,
+    script_name: str,
+    experiment: str,
+) -> None:
+    script = ROOT / "scripts" / script_name
+    subprocess.run(["/usr/bin/bash", "-n", str(script)], check=True)
+
+    record_path = tmp_path / "bash-invocation.json"
+    fake_bin = tmp_path / "bin"
+    fake_bin.mkdir()
+    fake_bash = fake_bin / "bash"
+    fake_bash.write_text(
+        "#!/usr/bin/python3\n"
+        "import json, os, pathlib, sys\n"
+        "payload = {'argv': sys.argv[1:], "
+        "'session_name': os.environ.get('SESSION_NAME')}\n"
+        "pathlib.Path(os.environ['FAKE_BASH_RECORD']).write_text("
+        "json.dumps(payload))\n"
+    )
+    fake_bash.chmod(0o755)
+    environment = os.environ.copy()
+    environment.update({
+        "PATH": f"{fake_bin}:{environment['PATH']}",
+        "FAKE_BASH_RECORD": str(record_path),
+        "SESSION_NAME": "factorised-test-session",
+        "EXP_NAME": "factorised-test-exp",
+        "TRAINER_DEVICES": "3",
+    })
+
+    subprocess.run(
+        [
+            "/usr/bin/bash",
+            str(script),
+            "trainer.precision=32-true",
+        ],
+        cwd=ROOT,
+        env=environment,
+        check=True,
+    )
+    invocation = json.loads(record_path.read_text())
+
+    assert invocation["argv"][0] == "scripts/run_train_tmux.sh"
+    assert f"experiments={experiment}" in invocation["argv"]
+    assert "exp_name=factorised-test-exp" in invocation["argv"]
+    assert "trainer.devices=3" in invocation["argv"]
+    assert invocation["argv"][-1] == "trainer.precision=32-true"
+    assert invocation["session_name"] == "factorised-test-session"
