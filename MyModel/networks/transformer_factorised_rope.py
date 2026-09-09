@@ -10,6 +10,15 @@ from typing import Sequence
 
 import torch
 
+from .transformer import (
+    Head,
+    MLPLayer,
+    MixedPrecisionRMSNorm,
+    RandomFourierEmbedding,
+    Tokenizer,
+    self_attention,
+)
+
 
 TOKEN_GRID_SHAPE = (32, 16)
 
@@ -190,3 +199,249 @@ class FactorisedRopeLayer(torch.nn.Module):
             (rotated_even, rotated_odd),
             dim=-1,
         ).reshape_as(in_tensor)
+
+
+class SelfAttentionLayer(torch.nn.Module):
+    r'''Global attention using pure Factorised RoPE for Q and K.'''
+
+    def __init__(
+            self,
+            n_features: int = 512,
+            n_heads: int = 8,
+            token_grid_shape: Sequence[int] = TOKEN_GRID_SHAPE,
+            n_zonal_pairs: int = 32,
+            n_meridional_pairs: int = 32,
+            longitude_max_wavenumber: int = 16,
+            meridional_max_wavenumber: int = 16,
+            latitude_gain_normalize: bool = True,
+            gain_epsilon: float = 1e-6,
+    ) -> None:
+        super().__init__()
+        if n_heads <= 0 or n_features % n_heads != 0:
+            raise ValueError(
+                "n_features must be divisible by a positive n_heads."
+            )
+        self.n_features = int(n_features)
+        self.n_heads = int(n_heads)
+        self.n_features_head = self.n_features // self.n_heads
+        self.qkv_layer = torch.nn.Linear(
+            self.n_features,
+            self.n_features * 3,
+            bias=False,
+        )
+        self.q_norm = MixedPrecisionRMSNorm(self.n_features_head)
+        self.k_norm = MixedPrecisionRMSNorm(self.n_features_head)
+        self.rope_layer = FactorisedRopeLayer(
+            n_features=self.n_features,
+            n_heads=self.n_heads,
+            token_grid_shape=token_grid_shape,
+            n_zonal_pairs=n_zonal_pairs,
+            n_meridional_pairs=n_meridional_pairs,
+            longitude_max_wavenumber=longitude_max_wavenumber,
+            meridional_max_wavenumber=meridional_max_wavenumber,
+            latitude_gain_normalize=latitude_gain_normalize,
+            gain_epsilon=gain_epsilon,
+        )
+        self.out_layer = torch.nn.Linear(
+            self.n_features,
+            self.n_features,
+            bias=False,
+        )
+
+    def forward(self, in_tensor: torch.Tensor) -> torch.Tensor:
+        r'''Project, rotate and globally attend over input tokens.'''
+        batch_size, n_tokens, _ = in_tensor.shape
+        qkv_proj = self.qkv_layer(in_tensor).view(
+            batch_size,
+            n_tokens,
+            3,
+            self.n_heads,
+            self.n_features_head,
+        )
+        q_proj, k_proj, v_proj = qkv_proj.unbind(dim=2)
+        q_proj = self.rope_layer(self.q_norm(q_proj))
+        k_proj = self.rope_layer(self.k_norm(k_proj))
+        out_tensor = self_attention(q_proj, k_proj, v_proj)
+        return self.out_layer(
+            out_tensor.reshape(batch_size, n_tokens, -1)
+        )
+
+
+class TransformerBlock(torch.nn.Module):
+    r'''Gated Transformer block with an independent Factorised gain table.'''
+
+    def __init__(
+            self,
+            n_features: int,
+            n_heads: int = 8,
+            n_embedding: int = 256,
+            mult: int = 2,
+            token_grid_shape: Sequence[int] = TOKEN_GRID_SHAPE,
+            n_zonal_pairs: int = 32,
+            n_meridional_pairs: int = 32,
+            longitude_max_wavenumber: int = 16,
+            meridional_max_wavenumber: int = 16,
+            latitude_gain_normalize: bool = True,
+            gain_epsilon: float = 1e-6,
+    ) -> None:
+        super().__init__()
+        self.gate_layer = torch.nn.Linear(
+            n_embedding,
+            n_features * 2,
+            bias=True,
+        )
+        self.attn_norm = MixedPrecisionRMSNorm(n_features)
+        self.attn = SelfAttentionLayer(
+            n_features=n_features,
+            n_heads=n_heads,
+            token_grid_shape=token_grid_shape,
+            n_zonal_pairs=n_zonal_pairs,
+            n_meridional_pairs=n_meridional_pairs,
+            longitude_max_wavenumber=longitude_max_wavenumber,
+            meridional_max_wavenumber=meridional_max_wavenumber,
+            latitude_gain_normalize=latitude_gain_normalize,
+            gain_epsilon=gain_epsilon,
+        )
+        self.ffn_norm = MixedPrecisionRMSNorm(n_features)
+        self.ffn = MLPLayer(n_features=n_features, mult=mult)
+        self.gamma_attn = torch.nn.Parameter(torch.zeros(n_features))
+        self.gamma_ffn = torch.nn.Parameter(torch.zeros(n_features))
+
+    def forward(
+            self,
+            in_tensor: torch.Tensor,
+            embedding: torch.Tensor,
+    ) -> torch.Tensor:
+        r'''Apply gated attention and feed-forward residual branches.'''
+        gate_tensor = self.gate_layer(embedding).unsqueeze(1)
+        gate_attn, gate_ffn = gate_tensor.chunk(2, dim=-1)
+        attn_input = self.attn_norm(in_tensor) * gate_attn
+        out_tensor = in_tensor + self.gamma_attn * self.attn(attn_input)
+        ffn_input = self.ffn_norm(out_tensor) * gate_ffn
+        return out_tensor + self.gamma_ffn * self.ffn(ffn_input)
+
+
+class Transformer(torch.nn.Module):
+    r'''Vision transformer using pure Factorised RoPE without additive PE.'''
+
+    def __init__(
+            self,
+            n_input: int = 3,
+            n_output: int = 3,
+            n_features: int = 512,
+            n_blocks: int = 4,
+            n_heads: int = 8,
+            n_embedding: int = 256,
+            mult: int = 2,
+            token_grid_shape: Sequence[int] = TOKEN_GRID_SHAPE,
+            n_zonal_pairs: int = 32,
+            n_meridional_pairs: int = 32,
+            longitude_max_wavenumber: int = 16,
+            meridional_max_wavenumber: int = 16,
+            latitude_gain_normalize: bool = True,
+            gain_epsilon: float = 1e-6,
+            wave_length: float = 0.1,
+            use_time: bool = True,
+    ) -> None:
+        super().__init__()
+        self.n_embedding = int(n_embedding)
+        self.token_grid_shape = _validate_token_grid_shape(
+            token_grid_shape
+        )
+        self.tokenizer = Tokenizer(
+            n_channels=n_input,
+            n_features=n_features,
+        )
+        self.blocks = torch.nn.ModuleList([
+            TransformerBlock(
+                n_features=n_features,
+                n_heads=n_heads,
+                n_embedding=n_embedding,
+                mult=mult,
+                token_grid_shape=self.token_grid_shape,
+                n_zonal_pairs=n_zonal_pairs,
+                n_meridional_pairs=n_meridional_pairs,
+                longitude_max_wavenumber=longitude_max_wavenumber,
+                meridional_max_wavenumber=meridional_max_wavenumber,
+                latitude_gain_normalize=latitude_gain_normalize,
+                gain_epsilon=gain_epsilon,
+            )
+            for _ in range(n_blocks)
+        ])
+        self.head = Head(
+            n_features=n_features,
+            n_output=n_output,
+            n_embedding=n_embedding,
+        )
+        if use_time:
+            self.embedding = RandomFourierEmbedding(
+                n_embedding,
+                n_features,
+                wave_length,
+            )
+        else:
+            self.embedding = None
+
+    def forward(
+            self,
+            in_tensor: torch.Tensor,
+            pseudo_time: torch.Tensor | None = None,
+    ) -> torch.Tensor:
+        r'''Encode a field and return a full-resolution prediction.'''
+        if self.embedding is not None and pseudo_time is not None:
+            embedding = self.embedding(pseudo_time)
+        else:
+            embedding = torch.zeros(
+                in_tensor.shape[0],
+                self.n_embedding,
+                device=in_tensor.device,
+                dtype=in_tensor.dtype,
+            )
+        out_tensor = self.tokenizer(in_tensor)
+        for block in self.blocks:
+            out_tensor = block(out_tensor, embedding)
+        return self.head(out_tensor, embedding)
+
+
+def get_net(
+        n_input: int = 7,
+        n_output: int = 7,
+        n_blocks: int = 8,
+        n_features: int = 512,
+        n_heads: int = 8,
+        mult: int = 2,
+        token_grid_shape: Sequence[int] = TOKEN_GRID_SHAPE,
+        n_zonal_pairs: int = 32,
+        n_meridional_pairs: int = 32,
+        longitude_max_wavenumber: int = 16,
+        meridional_max_wavenumber: int = 16,
+        latitude_gain_normalize: bool = True,
+        gain_epsilon: float = 1e-6,
+        use_time: bool = False,
+        n_embedding: int = 256,
+        wave_length: float = 0.1,
+        device: torch.device | None = None,
+        dtype: torch.dtype = torch.float32,
+) -> Transformer:
+    r'''Construct a pure Factorised RoPE Transformer.'''
+    transformer = Transformer(
+        n_input=n_input,
+        n_output=n_output,
+        n_blocks=n_blocks,
+        n_features=n_features,
+        n_heads=n_heads,
+        mult=mult,
+        token_grid_shape=token_grid_shape,
+        n_zonal_pairs=n_zonal_pairs,
+        n_meridional_pairs=n_meridional_pairs,
+        longitude_max_wavenumber=longitude_max_wavenumber,
+        meridional_max_wavenumber=meridional_max_wavenumber,
+        latitude_gain_normalize=latitude_gain_normalize,
+        gain_epsilon=gain_epsilon,
+        use_time=use_time,
+        n_embedding=n_embedding,
+        wave_length=wave_length,
+    )
+    if device is None:
+        device = torch.device("cpu")
+    return transformer.to(device=device, dtype=dtype)

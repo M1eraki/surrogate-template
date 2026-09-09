@@ -5,6 +5,8 @@ import torch
 
 from MyModel.networks.transformer_factorised_rope import (
     FactorisedRopeLayer,
+    SelfAttentionLayer,
+    Transformer,
 )
 
 
@@ -97,3 +99,85 @@ def test_factorised_rope_rejects_invalid_geometry(
     arguments.update(kwargs)
     with pytest.raises(ValueError, match=message):
         FactorisedRopeLayer(**arguments)
+
+
+def roll_longitude(
+    tokens: torch.Tensor,
+    n_longitude: int,
+    n_latitude: int,
+    shifts: int,
+) -> torch.Tensor:
+    token_map = tokens.reshape(
+        tokens.shape[0],
+        n_longitude,
+        n_latitude,
+        tokens.shape[-1],
+    )
+    return torch.roll(token_map, shifts=shifts, dims=1).reshape_as(tokens)
+
+
+def test_factorised_attention_is_longitude_roll_equivariant() -> None:
+    torch.manual_seed(7)
+    attention = SelfAttentionLayer(
+        n_features=16,
+        n_heads=2,
+        token_grid_shape=(4, 3),
+        n_zonal_pairs=2,
+        n_meridional_pairs=2,
+        longitude_max_wavenumber=2,
+        meridional_max_wavenumber=2,
+    ).eval()
+    with torch.no_grad():
+        attention.rope_layer.gain_delta.normal_(mean=0.0, std=0.1)
+    tokens = torch.randn(2, 12, 16)
+    actual = attention(roll_longitude(tokens, 4, 3, 1))
+    expected = roll_longitude(attention(tokens), 4, 3, 1)
+    torch.testing.assert_close(actual, expected, atol=2e-5, rtol=2e-5)
+
+
+def test_transformer_uses_independent_gain_per_block() -> None:
+    model = Transformer(
+        n_input=4,
+        n_output=4,
+        n_features=16,
+        n_blocks=2,
+        n_heads=2,
+        n_embedding=8,
+        mult=1,
+        n_zonal_pairs=2,
+        n_meridional_pairs=2,
+        longitude_max_wavenumber=2,
+        meridional_max_wavenumber=2,
+        use_time=False,
+    )
+    first = model.blocks[0].attn.rope_layer.gain_delta
+    second = model.blocks[1].attn.rope_layer.gain_delta
+    assert first.data_ptr() != second.data_ptr()
+    assert not hasattr(model, "latitude_embedding")
+
+
+def test_base_factorised_transformer_preserves_field_shape() -> None:
+    model = Transformer(
+        n_input=4,
+        n_output=4,
+        n_features=16,
+        n_blocks=1,
+        n_heads=2,
+        n_embedding=8,
+        mult=1,
+        n_zonal_pairs=2,
+        n_meridional_pairs=2,
+        longitude_max_wavenumber=2,
+        meridional_max_wavenumber=2,
+        use_time=False,
+    ).eval()
+    output = model(torch.randn(1, 4, 64, 32))
+    assert output.shape == (1, 4, 64, 32)
+
+
+def test_gain_delta_receives_gradient() -> None:
+    layer = make_layer()
+    values = torch.randn(2, 12, 2, 8, requires_grad=True)
+    layer(values).square().mean().backward()
+    assert layer.gain_delta.grad is not None
+    assert torch.isfinite(layer.gain_delta.grad).all()
