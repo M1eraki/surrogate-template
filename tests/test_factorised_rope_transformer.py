@@ -14,6 +14,9 @@ from MyModel.networks.same_arch_factorised_rope_transformer import (
 from MyModel.networks.transformer_conv_pixelshuffle import (
     ConvPixelShuffleHead,
 )
+from MyModel.networks.transformer_factorised_rope_conv_pixelshuffle import (
+    Transformer as ConvFactorisedTransformer,
+)
 
 
 def make_layer() -> FactorisedRopeLayer:
@@ -59,6 +62,42 @@ def test_zero_delta_produces_exact_unit_gain() -> None:
     reference = torch.zeros(1, 12, 2, 8)
     gains = layer.normalized_token_gains(reference)
     torch.testing.assert_close(gains, torch.ones_like(gains))
+
+
+def test_nonuniform_gain_has_unit_rms_per_head_and_latitude() -> None:
+    layer = make_layer()
+    with torch.no_grad():
+        layer.gain_delta.copy_(torch.tensor([
+            [
+                [0.5, -0.25, 0.75, -0.5],
+                [0.1, 0.2, -0.3, 0.4],
+                [-0.2, 0.6, 0.3, -0.1],
+            ],
+            [
+                [-0.4, 0.8, -0.1, 0.2],
+                [0.7, -0.2, 0.5, -0.6],
+                [0.3, 0.1, -0.5, 0.9],
+            ],
+        ]))
+    reference = torch.zeros(1, 12, 2, 8)
+    gains = layer.normalized_token_gains(reference).reshape(4, 3, 2, 4)
+    rms = gains[0].square().mean(dim=-1).sqrt()
+    torch.testing.assert_close(rms, torch.ones_like(rms))
+
+
+def test_production_wavenumbers_repeat_one_to_sixteen_twice() -> None:
+    layer = FactorisedRopeLayer(
+        n_features=1024,
+        n_heads=8,
+        token_grid_shape=(32, 16),
+        n_zonal_pairs=32,
+        n_meridional_pairs=32,
+        longitude_max_wavenumber=16,
+        meridional_max_wavenumber=16,
+    )
+    expected = torch.arange(1, 17, dtype=torch.float32).repeat(2)
+    torch.testing.assert_close(layer.zonal_wavenumbers, expected)
+    torch.testing.assert_close(layer.meridional_wavenumbers, expected)
 
 
 def test_latitude_gain_repeats_across_longitude() -> None:
@@ -242,3 +281,19 @@ def test_wrapper_derives_deterministic_channel_count() -> None:
     )
     assert model.n_input == 82
     assert model.n_output == 82
+
+
+def test_default_width_supports_the_default_pair_allocation() -> None:
+    attention = SelfAttentionLayer()
+    assert attention.n_features_head == 128
+    assert attention.rope_layer.n_pairs == 64
+
+    model = ConvFactorisedTransformer(
+        n_input=1,
+        n_output=1,
+        n_blocks=1,
+        use_time=False,
+        head_hidden_channels=1,
+    )
+    gain = model.blocks[0].attn.rope_layer.gain_delta
+    assert gain.shape == (8, 16, 64)

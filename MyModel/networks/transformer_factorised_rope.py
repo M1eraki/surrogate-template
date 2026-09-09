@@ -206,7 +206,7 @@ class SelfAttentionLayer(torch.nn.Module):
 
     def __init__(
             self,
-            n_features: int = 512,
+            n_features: int = 1024,
             n_heads: int = 8,
             token_grid_shape: Sequence[int] = TOKEN_GRID_SHAPE,
             n_zonal_pairs: int = 32,
@@ -328,7 +328,7 @@ class Transformer(torch.nn.Module):
             self,
             n_input: int = 3,
             n_output: int = 3,
-            n_features: int = 512,
+            n_features: int = 1024,
             n_blocks: int = 4,
             n_heads: int = 8,
             n_embedding: int = 256,
@@ -407,7 +407,7 @@ def get_net(
         n_input: int = 7,
         n_output: int = 7,
         n_blocks: int = 8,
-        n_features: int = 512,
+        n_features: int = 1024,
         n_heads: int = 8,
         mult: int = 2,
         token_grid_shape: Sequence[int] = TOKEN_GRID_SHAPE,
