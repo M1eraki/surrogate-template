@@ -190,13 +190,16 @@ the neutral state `gain=1`, rather than pulling the physical gain toward zero.
 For each head and latitude, gains are RMS-normalized over all 64 pairs:
 
 ```text
-gain = gain_raw / sqrt(mean_pair(gain_raw**2) + epsilon)
+gain_rms = sqrt(mean_pair(gain_raw**2)).clamp_min(epsilon)
+gain = gain_raw / gain_rms
 ```
 
-The default epsilon is `1e-6`. RMS normalization prevents unconstrained
-changes to the overall Q/K norm while allowing latitude-dependent redistribution
-between zonal and meridional frequencies. It does not force gains to remain
-positive.
+The default epsilon is `1e-6` and is applied only as a lower bound on the RMS
+denominator. Consequently, `gain_delta=0` produces normalized gain exactly one,
+while a degenerate all-zero raw-gain vector remains numerically safe. RMS
+normalization prevents unconstrained changes to the overall Q/K norm while
+allowing latitude-dependent redistribution between zonal and meridional
+frequencies. It does not force gains to remain positive.
 
 Mapping the latitude table onto flattened tokens produces:
 
