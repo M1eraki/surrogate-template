@@ -8,6 +8,12 @@ from MyModel.networks.transformer_factorised_rope import (
     SelfAttentionLayer,
     Transformer,
 )
+from MyModel.networks.same_arch_factorised_rope_transformer import (
+    SameArchFactorisedRopeTransformer,
+)
+from MyModel.networks.transformer_conv_pixelshuffle import (
+    ConvPixelShuffleHead,
+)
 
 
 def make_layer() -> FactorisedRopeLayer:
@@ -181,3 +187,58 @@ def test_gain_delta_receives_gradient() -> None:
     layer(values).square().mean().backward()
     assert layer.gain_delta.grad is not None
     assert torch.isfinite(layer.gain_delta.grad).all()
+
+
+def make_wrapper(use_time: bool) -> SameArchFactorisedRopeTransformer:
+    return SameArchFactorisedRopeTransformer(
+        n_input=8,
+        n_output=4,
+        level_variable_indices=(0,),
+        surface_variable_indices=(1,),
+        level_count=2,
+        n_blocks=1,
+        n_features=16,
+        n_heads=2,
+        mult=1,
+        n_zonal_pairs=2,
+        n_meridional_pairs=2,
+        longitude_max_wavenumber=2,
+        meridional_max_wavenumber=2,
+        use_time=use_time,
+        n_embedding=8,
+        head_hidden_channels=8,
+    ).eval()
+
+
+def test_deterministic_wrapper_uses_factorised_conv_head() -> None:
+    model = make_wrapper(use_time=False)
+    output = model(torch.randn(1, 8, 64, 32))
+    assert output.shape == (1, 4, 64, 32)
+    assert isinstance(model.model.head, ConvPixelShuffleHead)
+    assert not hasattr(model.model, "latitude_embedding")
+
+
+def test_flow_wrapper_accepts_pseudo_time() -> None:
+    model = make_wrapper(use_time=True)
+    output = model(
+        torch.randn(1, 8, 64, 32),
+        pseudo_time=torch.rand(1, 1),
+    )
+    assert output.shape == (1, 4, 64, 32)
+
+
+def test_wrapper_derives_deterministic_channel_count() -> None:
+    model = SameArchFactorisedRopeTransformer(
+        n_blocks=1,
+        n_features=16,
+        n_heads=2,
+        mult=1,
+        n_zonal_pairs=2,
+        n_meridional_pairs=2,
+        longitude_max_wavenumber=2,
+        meridional_max_wavenumber=2,
+        n_embedding=8,
+        head_hidden_channels=8,
+    )
+    assert model.n_input == 82
+    assert model.n_output == 82
