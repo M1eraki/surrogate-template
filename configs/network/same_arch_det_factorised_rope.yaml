@@ -1,0 +1,21 @@
+_target_: MyModel.networks.same_arch_factorised_rope_transformer.SameArchFactorisedRopeTransformer
+
+level_variable_indices: [0, 1, 2, 3, 4, 5]
+surface_variable_indices: [6, 7, 8, 9]
+level_count: 13
+
+n_blocks: 16
+n_features: 1024
+n_heads: 8
+mult: 2
+token_grid_shape: [32, 16]
+n_zonal_pairs: 32
+n_meridional_pairs: 32
+longitude_max_wavenumber: 16
+meridional_max_wavenumber: 16
+latitude_gain_normalize: true
+gain_epsilon: 1.0e-6
+use_time: false
+n_embedding: 256
+wave_length: 0.1
+head_hidden_channels: null
