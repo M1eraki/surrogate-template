@@ -1,0 +1,595 @@
+#!/bin/env python
+# -*- coding: utf-8 -*-
+#
+# @author: Anonymous, anonymous@example.com
+#
+#    Copyright (C) 2026  Anonymous
+
+r'''TopK sparse autoencoder for transformer residual-stream analysis.
+
+A sparse autoencoder (SAE) decomposes a dense activation vector into a
+sparse combination of atoms drawn from an overcomplete dictionary.  The
+dictionary atoms are the candidate "features" the model uses
+internally, which is what makes the decomposition interpretable.
+
+The TopK variant (Gao et al., 2024, arXiv:2406.04093) replaces the
+classic L1 penalty by a hard constraint that keeps only the ``k``
+largest activations.  Two properties matter here:
+
+* ``L0`` is exactly ``k`` by construction, so the sparsity level is a
+  stated quantity rather than an implicit consequence of a penalty
+  weight.  One can say "this atmospheric state is described by 32
+  features" without qualification.
+* There is no activation shrinkage, which the L1 penalty introduces by
+  pushing down the magnitude of the features it keeps as well as the
+  ones it removes.
+
+Dead latents -- atoms that stop firing entirely -- are revived with the
+AuxK auxiliary loss rather than by periodic resampling.
+'''
+
+# System modules
+import logging
+from typing import Dict, Optional, Tuple
+
+# External modules
+import torch
+
+# Internal modules
+
+
+main_logger = logging.getLogger(__name__)
+
+
+__all__ = [
+    "TopKSAE",
+    "estimate_sae_loss",
+    "initialise_sae",
+    "remove_parallel_gradient",
+    "renormalise_decoder",
+]
+
+
+def _topk_activation(
+        pre_acts: torch.Tensor,
+        k: int,
+) -> torch.Tensor:
+    r'''
+    Keep the ``k`` largest positive pre-activations per row.
+
+    Parameters
+    ----------
+    pre_acts : torch.Tensor
+        Pre-activations shaped ``(n_samples, n_dict)``.
+    k : int
+        Number of latents to keep per sample.
+
+    Returns
+    -------
+    torch.Tensor
+        Sparse activations with the same shape as ``pre_acts`` and at
+        most ``k`` non-zero entries per row.
+    '''
+    values, indices = pre_acts.topk(k, dim=-1)
+    # ReLU after the selection: a latent among the k largest can still
+    # be negative, and a negative feature magnitude is not meaningful.
+    values = torch.relu(values)
+    acts = torch.zeros_like(pre_acts)
+    return acts.scatter_(-1, indices, values)
+
+
+class TopKSAE(torch.nn.Module):
+    r'''
+    TopK sparse autoencoder over residual-stream activations.
+
+    The encoder lifts a ``n_input``-dimensional activation into an
+    overcomplete ``n_dict``-dimensional sparse code; the decoder maps
+    it back.  Decoder rows are constrained to unit L2 norm so that a
+    feature's activation magnitude, not its atom norm, carries the
+    strength of the concept.
+
+    The module works in a normalised space where activations are
+    centred and rescaled so that ``E||z||_2 = sqrt(n_input)``.  The
+    centring vector and scale are stored as buffers, so a trained SAE
+    remains usable on raw activations via :py:meth:`normalise`.
+
+    Parameters
+    ----------
+    n_input : int, optional, default = 1024
+        Width of the probed residual stream.
+    n_dict : int, optional, default = 4096
+        Number of dictionary atoms.  The ratio to ``n_input`` is the
+        expansion factor; 4x is a reasonable starting point when the
+        activation dataset is small.
+    k : int, optional, default = 32
+        Number of latents kept per sample, i.e. the exact ``L0``.
+    k_aux : int, optional, default = 512
+        Number of dead latents used by the AuxK revival term.
+    aux_alpha : float, optional, default = 0.03125
+        Weight of the AuxK term, ``1 / 32`` as in Gao et al. (2024).
+
+    Attributes
+    ----------
+    w_enc : torch.nn.Parameter
+        Encoder weights shaped ``(n_dict, n_input)``.
+    w_dec : torch.nn.Parameter
+        Decoder weights shaped ``(n_dict, n_input)``.  Each *row* is a
+        dictionary atom and is kept at unit L2 norm.
+    b_enc : torch.nn.Parameter
+        Encoder bias shaped ``(n_dict,)``.
+    b_dec : torch.nn.Parameter
+        Decoder bias shaped ``(n_input,)``, also subtracted before
+        encoding.
+    act_mean : torch.Tensor
+        Buffer holding the centring vector, shaped ``(n_input,)``.
+    act_scale : torch.Tensor
+        Scalar buffer holding the normalisation scale.
+    last_fired : torch.Tensor
+        Buffer holding, per atom, the last optimisation step at which
+        it fired.  Used to detect dead latents.
+
+    Raises
+    ------
+    ValueError
+        If any size argument is non-positive or if ``k`` exceeds
+        ``n_dict``.
+
+    Examples
+    --------
+    >>> import torch
+    >>> sae = TopKSAE(n_input=8, n_dict=16, k=2)
+    >>> initialise_sae(sae)
+    >>> recon, acts, _ = sae(torch.randn(4, 8))
+    >>> recon.shape
+    torch.Size([4, 8])
+    >>> int((acts != 0).sum(dim=-1).max())
+    2
+    '''
+
+    def __init__(
+            self,
+            n_input: int = 1024,
+            n_dict: int = 4096,
+            k: int = 32,
+            k_aux: int = 512,
+            aux_alpha: float = 0.03125,
+    ) -> None:
+        super().__init__()
+        self._validate_sizes(n_input, n_dict, k, k_aux)
+        self.n_input = int(n_input)
+        self.n_dict = int(n_dict)
+        self.k = int(k)
+        self.k_aux = int(k_aux)
+        self.aux_alpha = float(aux_alpha)
+
+        self.w_enc = torch.nn.Parameter(
+            torch.zeros(self.n_dict, self.n_input)
+        )
+        self.w_dec = torch.nn.Parameter(
+            torch.zeros(self.n_dict, self.n_input)
+        )
+        self.b_enc = torch.nn.Parameter(torch.zeros(self.n_dict))
+        self.b_dec = torch.nn.Parameter(torch.zeros(self.n_input))
+
+        self.register_buffer(
+            "act_mean", torch.zeros(self.n_input)
+        )
+        self.register_buffer(
+            "act_scale", torch.ones(())
+        )
+        self.register_buffer(
+            "last_fired",
+            torch.zeros(self.n_dict, dtype=torch.long),
+        )
+
+    @staticmethod
+    def _validate_sizes(
+            n_input: int,
+            n_dict: int,
+            k: int,
+            k_aux: int,
+    ) -> None:
+        r'''
+        Validate the autoencoder size arguments.
+
+        Parameters
+        ----------
+        n_input : int
+            Width of the probed residual stream.
+        n_dict : int
+            Number of dictionary atoms.
+        k : int
+            Number of latents kept per sample.
+        k_aux : int
+            Number of dead latents used by the AuxK term.
+
+        Raises
+        ------
+        ValueError
+            If any argument is non-positive, or if ``k`` or ``k_aux``
+            exceeds ``n_dict``.
+        '''
+        sizes = {
+            "n_input": n_input,
+            "n_dict": n_dict,
+            "k": k,
+            "k_aux": k_aux,
+        }
+        for name, value in sizes.items():
+            if int(value) <= 0:
+                raise ValueError(
+                    f"{name} must be positive, got {value}."
+                )
+        if int(k) > int(n_dict):
+            raise ValueError(
+                f"k={k} cannot exceed n_dict={n_dict}."
+            )
+        if int(k_aux) > int(n_dict):
+            raise ValueError(
+                f"k_aux={k_aux} cannot exceed n_dict={n_dict}."
+            )
+
+    def set_normalisation(
+            self,
+            mean: torch.Tensor,
+            scale: float,
+    ) -> None:
+        r'''
+        Store the activation centring vector and scale.
+
+        Parameters
+        ----------
+        mean : torch.Tensor
+            Centring vector shaped ``(n_input,)``.
+        scale : float
+            Multiplicative scale applied after centring.
+
+        Raises
+        ------
+        ValueError
+            If ``mean`` does not have shape ``(n_input,)``.
+        '''
+        mean = torch.as_tensor(mean, dtype=torch.float32)
+        if mean.shape != (self.n_input,):
+            raise ValueError(
+                f"mean must have shape ({self.n_input},), got "
+                f"{tuple(mean.shape)}."
+            )
+        self.act_mean.copy_(mean)
+        self.act_scale.fill_(float(scale))
+
+    def normalise(
+            self,
+            in_tensor: torch.Tensor,
+    ) -> torch.Tensor:
+        r'''
+        Map raw activations into the normalised SAE space.
+
+        Parameters
+        ----------
+        in_tensor : torch.Tensor
+            Raw activations with ``n_input`` trailing features.
+
+        Returns
+        -------
+        torch.Tensor
+            Centred and rescaled activations.
+        '''
+        mean = self.act_mean.to(in_tensor)
+        return (in_tensor - mean) * self.act_scale.to(in_tensor)
+
+    def denormalise(
+            self,
+            in_tensor: torch.Tensor,
+    ) -> torch.Tensor:
+        r'''
+        Map normalised activations back to the raw space.
+
+        Parameters
+        ----------
+        in_tensor : torch.Tensor
+            Normalised activations with ``n_input`` trailing features.
+
+        Returns
+        -------
+        torch.Tensor
+            Activations in the original residual-stream space.
+        '''
+        mean = self.act_mean.to(in_tensor)
+        return in_tensor / self.act_scale.to(in_tensor) + mean
+
+    def encode(
+            self,
+            in_tensor: torch.Tensor,
+    ) -> Tuple[torch.Tensor, torch.Tensor]:
+        r'''
+        Encode normalised activations into sparse feature activations.
+
+        Parameters
+        ----------
+        in_tensor : torch.Tensor
+            Normalised activations shaped ``(n_samples, n_input)``.
+
+        Returns
+        -------
+        Tuple[torch.Tensor, torch.Tensor]
+            Sparse activations and the dense pre-activations, both
+            shaped ``(n_samples, n_dict)``.  The pre-activations are
+            needed by the AuxK term.
+        '''
+        centred = in_tensor - self.b_dec
+        pre_acts = centred @ self.w_enc.T + self.b_enc
+        acts = _topk_activation(pre_acts, self.k)
+        return acts, pre_acts
+
+    def decode(
+            self,
+            acts: torch.Tensor,
+    ) -> torch.Tensor:
+        r'''
+        Decode sparse feature activations back to activations.
+
+        Parameters
+        ----------
+        acts : torch.Tensor
+            Sparse activations shaped ``(n_samples, n_dict)``.
+
+        Returns
+        -------
+        torch.Tensor
+            Reconstruction shaped ``(n_samples, n_input)``.
+        '''
+        return acts @ self.w_dec + self.b_dec
+
+    def forward(
+            self,
+            in_tensor: torch.Tensor,
+    ) -> Tuple[torch.Tensor, torch.Tensor, torch.Tensor]:
+        r'''
+        Encode, sparsify and decode a batch of activations.
+
+        Parameters
+        ----------
+        in_tensor : torch.Tensor
+            Normalised activations shaped ``(n_samples, n_input)``.
+
+        Returns
+        -------
+        Tuple[torch.Tensor, torch.Tensor, torch.Tensor]
+            Reconstruction, sparse activations and dense
+            pre-activations.
+
+        Raises
+        ------
+        ValueError
+            If ``in_tensor`` is not two-dimensional or has the wrong
+            number of features.
+        '''
+        if in_tensor.ndim != 2:
+            raise ValueError(
+                "Expected activations shaped (n_samples, n_input), "
+                f"got {tuple(in_tensor.shape)}."
+            )
+        if in_tensor.shape[-1] != self.n_input:
+            raise ValueError(
+                f"Expected {self.n_input} features, got "
+                f"{in_tensor.shape[-1]}."
+            )
+        acts, pre_acts = self.encode(in_tensor)
+        recon = self.decode(acts)
+        return recon, acts, pre_acts
+
+    def update_firing(
+            self,
+            acts: torch.Tensor,
+            step: int,
+    ) -> torch.Tensor:
+        r'''
+        Record which atoms fired at the given optimisation step.
+
+        Parameters
+        ----------
+        acts : torch.Tensor
+            Sparse activations shaped ``(n_samples, n_dict)``.
+        step : int
+            Current optimisation step.
+
+        Returns
+        -------
+        torch.Tensor
+            Boolean mask of atoms that fired in this batch.
+        '''
+        fired = (acts != 0).any(dim=0)
+        self.last_fired[fired] = int(step)
+        return fired
+
+    def dead_mask(
+            self,
+            step: int,
+            dead_after_steps: int,
+    ) -> torch.Tensor:
+        r'''
+        Return the mask of atoms considered dead.
+
+        An atom is dead when it has not fired for more than
+        ``dead_after_steps`` optimisation steps.
+
+        Parameters
+        ----------
+        step : int
+            Current optimisation step.
+        dead_after_steps : int
+            Number of steps without firing after which an atom counts
+            as dead.
+
+        Returns
+        -------
+        torch.Tensor
+            Boolean mask shaped ``(n_dict,)``.
+        '''
+        age = int(step) - self.last_fired
+        return age > int(dead_after_steps)
+
+
+def initialise_sae(
+        sae: TopKSAE,
+        generator: Optional[torch.Generator] = None,
+) -> None:
+    r'''
+    Initialise autoencoder parameters in place.
+
+    The decoder is drawn at random and projected onto the unit sphere;
+    the encoder is initialised as the decoder transpose, which is the
+    standard tied initialisation.  Biases start at zero, which is the
+    right centre when the cached activations are already normalised.
+
+    Parameters
+    ----------
+    sae : TopKSAE
+        Autoencoder to initialise.
+    generator : torch.Generator, optional, default = None
+        Optional random generator, for reproducible initialisation.
+
+    Examples
+    --------
+    >>> import torch
+    >>> sae = TopKSAE(n_input=8, n_dict=16, k=2)
+    >>> initialise_sae(sae)
+    >>> bool(
+    ...     torch.allclose(
+    ...         sae.w_dec.norm(dim=-1),
+    ...         torch.ones(16),
+    ...         atol=1e-6,
+    ...     )
+    ... )
+    True
+    '''
+    with torch.no_grad():
+        weights = torch.randn(
+            sae.n_dict,
+            sae.n_input,
+            generator=generator,
+        )
+        sae.w_dec.copy_(weights)
+        renormalise_decoder(sae)
+        sae.w_enc.copy_(sae.w_dec)
+        sae.b_enc.zero_()
+        sae.b_dec.zero_()
+
+
+@torch.no_grad()
+def renormalise_decoder(sae: TopKSAE) -> None:
+    r'''
+    Project decoder atoms back onto the unit sphere.
+
+    Call this after every optimiser step.  Without it the decoder can
+    trade atom norm against activation magnitude, which makes feature
+    activations incomparable across atoms.
+
+    Parameters
+    ----------
+    sae : TopKSAE
+        Autoencoder whose decoder is renormalised in place.
+    '''
+    norms = sae.w_dec.norm(dim=-1, keepdim=True)
+    sae.w_dec.div_(norms.clamp_min(1e-8))
+
+
+@torch.no_grad()
+def remove_parallel_gradient(sae: TopKSAE) -> None:
+    r'''
+    Strip the gradient component parallel to each decoder atom.
+
+    Because the decoder is reprojected onto the unit sphere after each
+    step, the radial part of the gradient does no work but still
+    perturbs Adam's second-moment estimates.  Removing it before the
+    step keeps the optimiser statistics meaningful.
+
+    Parameters
+    ----------
+    sae : TopKSAE
+        Autoencoder whose decoder gradient is modified in place.  A
+        missing gradient is a no-op.
+    '''
+    if sae.w_dec.grad is None:
+        return
+    parallel = (sae.w_dec.grad * sae.w_dec).sum(dim=-1, keepdim=True)
+    sae.w_dec.grad.sub_(parallel * sae.w_dec)
+
+
+def estimate_sae_loss(
+        sae: TopKSAE,
+        in_tensor: torch.Tensor,
+        step: int = 0,
+        dead_after_steps: int = 1220,
+) -> Tuple[torch.Tensor, Dict[str, float]]:
+    r'''
+    Estimate the TopK reconstruction loss with the AuxK term.
+
+    The objective has no L1 term: sparsity is enforced exactly by the
+    TopK selection, so ``L0`` equals ``sae.k`` by construction.  The
+    auxiliary term asks the currently dead atoms to reconstruct the
+    residual left by the live ones, which pulls them back into use.
+
+    Parameters
+    ----------
+    sae : TopKSAE
+        Autoencoder being trained.
+    in_tensor : torch.Tensor
+        Normalised activations shaped ``(n_samples, n_input)``.
+    step : int, optional, default = 0
+        Current optimisation step, used for dead-latent bookkeeping.
+    dead_after_steps : int, optional, default = 1220
+        Steps without firing after which an atom counts as dead.  At
+        a batch size of 8192 this is roughly ten million tokens.
+
+    Returns
+    -------
+    Tuple[torch.Tensor, Dict[str, float]]
+        The scalar loss and a dictionary of monitoring metrics:
+        ``recon_loss``, ``explained_var``, ``dead_frac`` and ``l0``.
+
+    Examples
+    --------
+    >>> import torch
+    >>> sae = TopKSAE(n_input=8, n_dict=16, k=2)
+    >>> initialise_sae(sae)
+    >>> loss, metrics = estimate_sae_loss(
+    ...     sae, torch.randn(32, 8), step=0
+    ... )
+    >>> metrics["l0"]
+    2.0
+    '''
+    recon, acts, pre_acts = sae(in_tensor)
+    residual = in_tensor - recon
+    recon_loss = residual.pow(2).sum(dim=-1).mean()
+
+    sae.update_firing(acts, step=step)
+    dead = sae.dead_mask(step=step, dead_after_steps=dead_after_steps)
+    n_dead = int(dead.sum())
+
+    loss = recon_loss
+    if n_dead > 0:
+        k_aux = min(sae.k_aux, n_dead)
+        # Only dead atoms compete for the auxiliary reconstruction.
+        masked = pre_acts.masked_fill(~dead, -torch.inf)
+        aux_acts = _topk_activation(masked, k_aux)
+        # No decoder bias here: the term models the residual, which
+        # is already centred by the main reconstruction.
+        aux_recon = aux_acts @ sae.w_dec
+        aux_loss = (
+            (residual.detach() - aux_recon)
+            .pow(2).sum(dim=-1).mean()
+        )
+        loss = loss + sae.aux_alpha * aux_loss
+
+    total_var = in_tensor.var(dim=0, unbiased=False).sum()
+    metrics = {
+        "recon_loss": float(recon_loss.detach()),
+        "explained_var": float(
+            1.0 - recon_loss.detach() / total_var.clamp_min(1e-8)
+        ),
+        "dead_frac": n_dead / sae.n_dict,
+        "l0": float((acts != 0).sum(dim=-1).float().mean()),
+    }
+    return loss, metrics

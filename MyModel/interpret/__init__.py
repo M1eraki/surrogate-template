@@ -1,0 +1,60 @@
+#!/bin/env python
+# -*- coding: utf-8 -*-
+#
+# @author: Anonymous, anonymous@example.com
+#
+#    Copyright (C) 2026  Anonymous
+
+r'''Mechanistic-interpretability tooling for the surrogate models.
+
+The package provides the three pieces needed to run sparse-autoencoder
+analysis on a trained transformer: a forward hook that captures the
+residual stream (:mod:`~MyModel.interpret.hooks`), a cached-activation
+dataset with its normalisation and token/grid bookkeeping
+(:mod:`~MyModel.interpret.activation_data`), and the TopK sparse
+autoencoder itself (:mod:`~MyModel.interpret.sae`).
+
+The workflow is deliberately two-stage: ``scripts/cache_activations.py``
+writes a normalised activation cache once, and
+``scripts/train_sae.py`` trains dictionaries from that cache.  The
+cache is reused across the hyper-parameter sweep and across the
+random-model and random-dictionary control runs, so paying its storage
+cost once is far cheaper than recomputing the forward pass each time.
+'''
+
+# System modules
+
+# External modules
+
+# Internal modules
+from .activation_data import (
+    CachedActivationDataset,
+    compute_activation_stats,
+    decode_token_index,
+    normalise_activations,
+    token_coordinates,
+)
+from .hooks import ActivationRecorder, resolve_transformer_blocks
+from .sae import (
+    TopKSAE,
+    estimate_sae_loss,
+    initialise_sae,
+    remove_parallel_gradient,
+    renormalise_decoder,
+)
+
+
+__all__ = [
+    "ActivationRecorder",
+    "CachedActivationDataset",
+    "TopKSAE",
+    "compute_activation_stats",
+    "decode_token_index",
+    "estimate_sae_loss",
+    "initialise_sae",
+    "normalise_activations",
+    "remove_parallel_gradient",
+    "renormalise_decoder",
+    "resolve_transformer_blocks",
+    "token_coordinates",
+]

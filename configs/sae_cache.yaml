@@ -1,0 +1,90 @@
+# Stage 1 of the SAE workflow: cache residual-stream activations.
+#
+# Reuses the same data / pipeline / network config groups as training
+# and forecasting, so the cached activations come from exactly the
+# preprocessing the network was trained with.
+
+defaults:
+  - hydra: default
+  - data: null
+  - pre_pipeline: null
+  - post_pipeline: null
+  - network: null
+  - forecast_module: null
+  - _self_
+  - optional experiments: null
+
+# Which block to probe. Blocks are zero-indexed, so 7 is block 8 of
+# 16: the middle of the processor. Earlier blocks are close to a
+# linear image of the input patch (the tokenizer is a bare strided
+# conv with no positional embedding), later ones close to the output.
+# Scan 3 / 7 / 11 with a small dictionary before committing.
+layer_index: 7
+
+# Which split to cache. Run once per split; the val cache is what
+# detects dictionary overfitting during stage 2.
+split: train
+
+out_dir: data/sae/layer${layer_index}
+
+# Point at a finished training run and its saved hydra/config.yaml
+# supplies data, pre_pipeline, post_pipeline and network, infers the
+# forecast module from train_module._target_, and sets ckpt_path to
+# <dir>/best.ckpt. This is the reliable way to probe a model: the
+# network width and variable indices come from the run itself rather
+# than being retyped, so the SAE can never be built against the wrong
+# architecture.
+training_run_dir: null
+
+# Only needed when training_run_dir is not used.
+ckpt_path: null
+
+# EMA weights are recommended: intervention experiments later run
+# under the inference configuration, and the two must match.
+load_ema: true
+
+# C1 control: probe the same architecture with untrained weights.
+# This nulls ckpt_path *after* the training run is resolved, so the
+# data and network config still come from the real run. Making it an
+# explicit flag keeps the control from happening by accident.
+random_model: false
+
+# Number of batches used to estimate the centring vector and scale.
+# 64 batches of 16 snapshots is ~500k token vectors, ample for a
+# 1024-dimensional mean.
+stats_batches: 64
+
+# Where the normalisation constants come from. Only the training
+# split defines the normalised space; every other cache must adopt
+# it, or the train/val shift those caches exist to measure is
+# silently normalised away.
+#   "auto"  - estimate for split=train, reuse train_meta.npz for the
+#             rest (the correct default)
+#   <path>  - reuse the constants stored in that metadata file
+#   null    - always estimate separately (diagnostic only)
+stats_from: auto
+
+# Cap the number of cached snapshots. Useful for a smoke test; leave
+# null for the full 1979-2019 record (~59,900 snapshots, ~63 GB).
+n_max_snapshots: null
+
+batch_size: 16
+num_workers: 8
+device: null  # null selects cuda when available
+seed: 0
+
+logging_level: INFO
+exp_name: "cache_l${layer_index}_${now:%Y-%m-%d}_${now:%H-%M-%S}"
+
+# Keep Hydra's job output out of data/models, which holds real model
+# checkpoints; a timestamped SAE job directory sitting next to them
+# reads like a training run that never happened.
+hydra:
+  run:
+    dir: data/sae/runs/${exp_name}
+
+# Overwrite network and pipeline configuration to use config groups
+forecast_module:
+  network: ${network}
+  pre_pipeline: ${pre_pipeline}
+  post_pipeline: ${post_pipeline}

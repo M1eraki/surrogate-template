@@ -1,0 +1,37 @@
+# Stage 3 of the SAE workflow: build a per-feature atlas.
+#
+# Reads the trained dictionary and the activation cache; the model
+# itself is not needed, because the cache already holds its
+# activations.
+
+defaults:
+  - hydra: default
+  - _self_
+
+layer_index: 7
+cache_dir: data/sae/layer${layer_index}
+dict_dir: ${cache_dir}/dict_m4096_k32
+
+sae_path: ${dict_dir}/sae.pt
+
+# The atlas is built on the training cache: it is 40x longer than the
+# validation year, so seasonal profiles and the low-frequency end of
+# the power spectra are far better resolved. Point at val.npy only to
+# cross-check a feature on held-out data.
+cache_path: ${cache_dir}/train.npy
+meta_path: ${cache_dir}/train_meta.npz
+
+out_dir: ${dict_dir}/atlas
+
+# Snapshots encoded per step. 16 snapshots = 8192 token vectors,
+# matching the training batch size, so the activation tensor stays
+# around 130 MB at n_dict=4096.
+snapshots_per_batch: 16
+
+device: null  # null selects cuda when available
+logging_level: INFO
+exp_name: "atlas_l${layer_index}"
+
+hydra:
+  run:
+    dir: data/sae/runs/${exp_name}

@@ -1,0 +1,94 @@
+# Stage 2 of the SAE workflow: train a dictionary from the cache.
+#
+# This config is standalone: it needs no data, network or pipeline
+# group, because stage 1 already reduced everything to a plain array
+# of normalised activation vectors.
+
+defaults:
+  - hydra: default
+  - logger: wandb
+  - _self_
+
+layer_index: 7
+cache_dir: data/sae/layer${layer_index}
+
+cache_path: ${cache_dir}/train.npy
+val_cache_path: ${cache_dir}/val.npy
+out_dir: ${cache_dir}/dict_m${sae.n_dict}_k${sae.k}
+
+# Read the whole *training* cache into RAM. Strongly preferred when
+# memory allows: training makes ~13 passes over the data, and random
+# access over a memory-mapped file on network storage will dominate
+# the runtime. At width 1024 the full 1979-2019 cache is ~58.5 GiB in
+# float16 (512 tokens x 1024 x 2 B = 1.0 MiB per snapshot), so the
+# node needs that much free RAM. Set false to fall back to the memory
+# map if it does not. The validation subset is always memory mapped;
+# it is small and read rarely.
+in_memory: true
+
+sae:
+  # Must equal the probed network's n_features, which differs between
+  # runs: det_train_001 is 1024 wide, det_train_003 is 1152. Check
+  # the "residual stream width" line logged by cache_activations.py;
+  # train_sae.py also verifies this against the cache and refuses to
+  # start on a mismatch.
+  n_input: 1024
+  n_dict: 4096       # 4x expansion; the activation set is small
+  k: 32              # exact L0
+  k_aux: 512         # dead latents used by the AuxK revival term
+  aux_alpha: 0.03125 # 1/32, as in Gao et al. (2024)
+
+# C2 control: freeze the randomly initialised dictionary and train
+# only the encoder. A real dictionary must clearly beat this.
+freeze_decoder: false
+
+# --- Optimisation ------------------------------------------------
+batch_size: 8192
+
+# Adam, not AdamW: weight decay fights the unit-norm decoder
+# constraint, so it stays at zero unless you have a reason.
+lr: 1.0e-4          # scales roughly as 1/sqrt(n_dict)
+betas: [0.9, 0.999]
+eps: 1.0e-8
+weight_decay: 0.0
+grad_clip: 1.0      # max global grad norm; null disables clipping
+
+# --- Learning-rate schedule --------------------------------------
+# Linear warmup, then linear decay towards final_lr_fraction * lr.
+total_steps: 50000  # ~13 passes over a 3e7-vector cache at bs 8192
+warmup_steps: 1000
+final_lr_fraction: 0.0
+
+# --- Dead-latent bookkeeping -------------------------------------
+# Steps without firing after which an atom counts as dead. At batch
+# size 8192 this is roughly ten million token vectors.
+dead_after_steps: 1220
+
+# --- Logging and validation --------------------------------------
+log_every: 100
+val_every: 2000
+val_batches: 20
+
+num_workers: 4
+device: null  # null selects cuda when available
+seed: 0
+
+logging_level: INFO
+exp_name: "sae_l${layer_index}_m${sae.n_dict}_k${sae.k}"
+
+# Keep Hydra's job output out of data/models, which holds real model
+# checkpoints.
+hydra:
+  run:
+    dir: data/sae/runs/${exp_name}
+
+# Reuses the same wandb config group as scripts/train.py.
+# Disable with use_logger=false -- NOT logger=null, which Hydra
+# rejects because logger is a config group, and not ~logger, which
+# would leave the tag block below dangling without a _target_.
+use_logger: true
+
+logger:
+  tags:
+    - interpretability
+    - sae
