@@ -8,6 +8,7 @@
 r'''Area-weighted temporal power spectra for learned SAE features.'''
 
 # System modules
+import csv
 import logging
 import os
 from dataclasses import dataclass
@@ -678,3 +679,353 @@ def _score_features(
             )
         rows.append(row)
     return rows
+
+
+def _population_quantiles(
+        result: SpectrumResult,
+        frequencies_per_batch: int,
+) -> dict[str, np.ndarray]:
+    r'''Calculate exact feature-population quartiles in bounded chunks.
+
+    Parameters
+    ----------
+    result : SpectrumResult
+        Per-feature retained spectra.
+    frequencies_per_batch : int
+        Number of adjacent frequency bins reduced together.
+
+    Returns
+    -------
+    dict[str, np.ndarray]
+        Arrays named ``q25``, ``median``, and ``q75``.
+
+    Raises
+    ------
+    ValueError
+        If batch size is invalid or no valid feature remains.
+    '''
+    if frequencies_per_batch <= 0:
+        raise ValueError(
+            "frequencies_per_batch must be positive."
+        )
+    valid_power = result.normalized_power[result.valid_feature]
+    if valid_power.shape[0] == 0:
+        raise ValueError(
+            "No temporally varying SAE features remain."
+        )
+    values = np.empty(
+        (3, valid_power.shape[1]), dtype=np.float64
+    )
+    for start in range(
+            0, valid_power.shape[1], frequencies_per_batch,
+    ):
+        stop = min(
+            start + frequencies_per_batch,
+            valid_power.shape[1],
+        )
+        values[:, start:stop] = np.quantile(
+            np.asarray(
+                valid_power[:, start:stop], dtype=np.float64
+            ),
+            [0.25, 0.5, 0.75],
+            axis=0,
+        )
+    return {
+        "q25": values[0],
+        "median": values[1],
+        "q75": values[2],
+    }
+
+
+def _validate_spectrum_outputs(
+        result: SpectrumResult,
+        quantiles: Mapping[str, np.ndarray],
+) -> None:
+    r'''Validate generated spectra and population curves.
+
+    Parameters
+    ----------
+    result : SpectrumResult
+        Generated feature spectra.
+    quantiles : Mapping[str, np.ndarray]
+        Population quartile arrays.
+
+    Raises
+    ------
+    ValueError
+        If shapes, values, or quantile ordering are invalid.
+    '''
+    expected = result.period_days.shape
+    if result.frequency_cycles_per_day.shape != expected:
+        raise ValueError(
+            "Frequency and period axes have different shapes."
+        )
+    if (
+        not np.all(np.isfinite(result.period_days))
+        or np.any(result.period_days <= 0.0)
+    ):
+        raise ValueError("All retained periods must be finite and positive.")
+    valid_power = result.normalized_power[result.valid_feature]
+    if (
+        not np.all(np.isfinite(valid_power))
+        or np.any(valid_power < 0.0)
+    ):
+        raise ValueError(
+            "Valid normalized spectra must be finite and nonnegative."
+        )
+    q25 = np.asarray(quantiles["q25"])
+    median = np.asarray(quantiles["median"])
+    q75 = np.asarray(quantiles["q75"])
+    if (
+        q25.shape != expected
+        or median.shape != expected
+        or q75.shape != expected
+    ):
+        raise ValueError(
+            "Population curves do not match the period axis."
+        )
+    if not all(
+            np.all(np.isfinite(item))
+            for item in (q25, median, q75)
+    ):
+        raise ValueError("Population curves must be finite.")
+    if np.any(q25 > median) or np.any(median > q75):
+        raise ValueError("Population quantiles must be ordered.")
+
+
+def _write_scores_csv(
+        path: Path,
+        rows: Sequence[Mapping[str, object]],
+) -> None:
+    r'''Atomically write one flat score row per SAE feature.
+
+    Parameters
+    ----------
+    path : pathlib.Path
+        Final CSV destination.
+    rows : Sequence[Mapping[str, object]]
+        Ordered score records.
+
+    Raises
+    ------
+    ValueError
+        If no feature score rows were supplied.
+    '''
+    if not rows:
+        raise ValueError("Feature score rows cannot be empty.")
+    temporary = path.with_name(f".{path.name}.tmp")
+    with temporary.open(
+            "w", newline="", encoding="utf-8",
+    ) as handle:
+        writer = csv.DictWriter(
+            handle,
+            fieldnames=list(rows[0]),
+            lineterminator="\n",
+        )
+        writer.writeheader()
+        writer.writerows(rows)
+    os.replace(temporary, path)
+
+
+def _write_summary_npz(
+        path: Path,
+        result: SpectrumResult,
+        quantiles: Mapping[str, np.ndarray],
+        targets: Mapping[str, float],
+        metadata: Mapping[str, object],
+        half_width_cycles_per_year: float,
+) -> None:
+    r'''Atomically save sorted population spectra and provenance.
+
+    Parameters
+    ----------
+    path : pathlib.Path
+        Final compressed-array destination.
+    result : SpectrumResult
+        Generated feature spectra.
+    quantiles : Mapping[str, np.ndarray]
+        Population quartiles.
+    targets : Mapping[str, float]
+        Target names and periods in days.
+    metadata : Mapping[str, object]
+        Source paths and sampling interval.
+    half_width_cycles_per_year : float
+        Common target-band frequency half-width.
+    '''
+    _validate_spectrum_outputs(result, quantiles)
+    order = np.argsort(result.period_days)
+    target_period = np.asarray(
+        list(targets.values()), dtype=np.float64
+    )
+    temporary = path.with_name(f".{path.name}.tmp")
+    with temporary.open("wb") as handle:
+        np.savez(
+            handle,
+            period_days=result.period_days[order],
+            frequency_cycles_per_day=(
+                result.frequency_cycles_per_day[order]
+            ),
+            power_q25=quantiles["q25"][order],
+            power_median=quantiles["median"][order],
+            power_q75=quantiles["q75"][order],
+            target_names=np.asarray(list(targets)),
+            target_period_days=target_period,
+            target_frequency_cycles_per_day=(
+                1.0 / target_period
+            ),
+            target_half_width_cycles_per_year=np.float64(
+                half_width_cycles_per_year
+            ),
+            n_features=np.int64(len(result.valid_feature)),
+            n_valid_features=np.int64(
+                result.valid_feature.sum()
+            ),
+            excluded_feature_indices=np.flatnonzero(
+                ~result.valid_feature
+            ),
+            sample_interval_hours=np.float64(
+                metadata["sample_interval_hours"]
+            ),
+            nyquist_period_days=np.float64(
+                result.nyquist_period_days
+            ),
+            source_cache_path=str(
+                metadata["source_cache_path"]
+            ),
+            source_meta_path=str(metadata["source_meta_path"]),
+            source_sae_path=str(metadata["source_sae_path"]),
+            weight_definition="normalized_cos_latitude",
+            time_axis_definition="sample_order_fixed_dt",
+        )
+    os.replace(temporary, path)
+
+
+def _plot_population_spectrum(
+        path: Path,
+        result: SpectrumResult,
+        quantiles: Mapping[str, np.ndarray],
+        targets: Mapping[str, float],
+        width_mm: float,
+        height_mm: float,
+        dpi: int,
+) -> None:
+    r'''Render the population spectrum as a single publication PNG.
+
+    Parameters
+    ----------
+    path : pathlib.Path
+        PNG destination.
+    result : SpectrumResult
+        Retained spectrum axes.
+    quantiles : Mapping[str, np.ndarray]
+        Median and interquartile power curves.
+    targets : Mapping[str, float]
+        Target names and periods in days.
+    width_mm : float
+        Figure width in millimetres.
+    height_mm : float
+        Figure height in millimetres.
+    dpi : int
+        Raster output resolution.
+
+    Raises
+    ------
+    ValueError
+        If the output is not PNG or the curves have no positive power.
+    '''
+    import matplotlib as mpl
+    import matplotlib.pyplot as plt
+
+    if path.suffix.lower() != ".png":
+        raise ValueError("The figure output must be PNG.")
+    _validate_spectrum_outputs(result, quantiles)
+    order = np.argsort(result.period_days)
+    period = result.period_days[order]
+    q25 = quantiles["q25"][order]
+    median = quantiles["median"][order]
+    q75 = quantiles["q75"][order]
+    positive = np.concatenate(
+        [q25[q25 > 0.0], median[median > 0.0]]
+    )
+    if positive.size == 0:
+        raise ValueError(
+            "Population spectrum has no positive power."
+        )
+    floor = float(positive.min()) * 0.5
+    labels = {
+        "semidiurnal": "12 h\nNyquist",
+        "diurnal": "24 h",
+        "semiannual": "6 months",
+        "annual": "1 year",
+    }
+    style = {
+        "font.family": "sans-serif",
+        "font.sans-serif": [
+            "Arial", "Helvetica", "DejaVu Sans", "sans-serif",
+        ],
+        "font.size": 7,
+        "axes.linewidth": 0.8,
+        "legend.frameon": False,
+    }
+    with mpl.rc_context(style):
+        figure, axis = plt.subplots(
+            figsize=(width_mm / 25.4, height_mm / 25.4)
+        )
+        axis.fill_between(
+            period,
+            np.maximum(q25, floor),
+            np.maximum(q75, floor),
+            color="#9ecae1",
+            alpha=0.55,
+            linewidth=0.0,
+            label="25–75%",
+        )
+        axis.plot(
+            period,
+            np.maximum(median, floor),
+            color="#08519c",
+            linewidth=1.1,
+            label="Median",
+        )
+        for name, target_period in targets.items():
+            axis.axvline(
+                target_period,
+                color="#636363",
+                linewidth=0.6,
+                linestyle="--",
+                alpha=0.65,
+            )
+            axis.text(
+                target_period,
+                0.98,
+                labels[name],
+                transform=axis.get_xaxis_transform(),
+                ha="left",
+                va="top",
+                fontsize=5.5,
+                rotation=90,
+            )
+        axis.set_xscale("log")
+        axis.set_yscale("log")
+        axis.set_xlim(float(period.min()), float(period.max()))
+        axis.set_xlabel("Period (days)")
+        axis.set_ylabel("Normalized power")
+        axis.legend(
+            frameon=False, fontsize=6.0, loc="lower left"
+        )
+        axis.spines["top"].set_visible(False)
+        axis.spines["right"].set_visible(False)
+        axis.tick_params(labelsize=6.0, width=0.6)
+        figure.tight_layout(pad=0.4)
+        temporary = path.with_name(
+            f".{path.name}.tmp.png"
+        )
+        figure.savefig(
+            temporary,
+            dpi=int(dpi),
+            format="png",
+            facecolor="white",
+            bbox_inches="tight",
+        )
+        plt.close(figure)
+    os.replace(temporary, path)

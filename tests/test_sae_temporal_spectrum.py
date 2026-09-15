@@ -349,3 +349,173 @@ def test_nonfinite_series_is_rejected() -> None:
             25.0,
             features_per_batch=1,
         )
+
+
+def _small_spectrum_result() -> object:
+    r'''Return two valid spectra and one excluded feature.'''
+    from scripts.sae_temporal_spectrum import SpectrumResult
+
+    frequency = np.array([2.0, 1.0, 0.01, 0.005, 0.0025])
+    power = np.array(
+        [
+            [0.4, 0.2, 0.1, 0.2, 0.1],
+            [0.2, 0.4, 0.2, 0.1, 0.1],
+            [np.nan, np.nan, np.nan, np.nan, np.nan],
+        ],
+        dtype=np.float32,
+    )
+    return SpectrumResult(
+        frequency_cycles_per_day=frequency,
+        period_days=1.0 / frequency,
+        normalized_power=power,
+        valid_feature=np.array([True, True, False]),
+        nyquist_period_days=0.5,
+    )
+
+
+def test_population_quantiles_exclude_invalid_rows() -> None:
+    r'''Quartiles are ordered and use only valid features.'''
+    from scripts.sae_temporal_spectrum import (
+        _population_quantiles,
+    )
+
+    quantiles = _population_quantiles(
+        _small_spectrum_result(), frequencies_per_batch=2
+    )
+
+    assert np.all(quantiles["q25"] <= quantiles["median"])
+    assert np.all(quantiles["median"] <= quantiles["q75"])
+
+
+def test_output_validation_rejects_reversed_quantiles() -> None:
+    r'''Invalid population ordering cannot be finalized.'''
+    from scripts.sae_temporal_spectrum import (
+        _population_quantiles,
+        _validate_spectrum_outputs,
+    )
+
+    result = _small_spectrum_result()
+    quantiles = _population_quantiles(result, 2)
+    quantiles["q25"][0] = quantiles["q75"][0] + 1.0
+
+    with pytest.raises(ValueError, match="ordered"):
+        _validate_spectrum_outputs(result, quantiles)
+
+
+def test_summary_records_excluded_features(tmp_path: Path) -> None:
+    r'''NPZ records validity and fixed analysis definitions.'''
+    from scripts.sae_temporal_spectrum import (
+        _population_quantiles,
+        _write_summary_npz,
+    )
+
+    result = _small_spectrum_result()
+    path = tmp_path / "spectrum_summary.npz"
+    _write_summary_npz(
+        path,
+        result,
+        _population_quantiles(result, 2),
+        {"annual": 365.2425},
+        {
+            "sample_interval_hours": 6.0,
+            "source_cache_path": "cache.npy",
+            "source_meta_path": "meta.npz",
+            "source_sae_path": "sae.pt",
+        },
+        0.05,
+    )
+
+    with np.load(path) as saved:
+        np.testing.assert_array_equal(
+            saved["excluded_feature_indices"], [2]
+        )
+        assert int(saved["n_valid_features"]) == 2
+        assert (
+            str(saved["weight_definition"])
+            == "normalized_cos_latitude"
+        )
+        assert (
+            str(saved["time_axis_definition"])
+            == "sample_order_fixed_dt"
+        )
+        assert "target_frequency_cycles_per_day" in saved
+        assert np.all(np.diff(saved["period_days"]) > 0.0)
+
+
+def test_score_csv_has_fixed_columns_and_excluded_row(
+        tmp_path: Path,
+) -> None:
+    r'''CSV is flat, ordered, and retains invalid features.'''
+    from scripts.sae_temporal_spectrum import _write_scores_csv
+
+    rows = [
+        {
+            "feature_index": 0,
+            "valid": True,
+            "dominant_period_days": 1.0,
+            "dominant_normalized_power": 0.4,
+            "semidiurnal_band_power": 0.2,
+            "semidiurnal_peak_to_background": 2.0,
+            "diurnal_band_power": 0.4,
+            "diurnal_peak_to_background": 4.0,
+            "semiannual_band_power": 0.1,
+            "semiannual_peak_to_background": 1.0,
+            "annual_band_power": 0.1,
+            "annual_peak_to_background": 1.0,
+            "strongest_target": "diurnal",
+        },
+        {
+            "feature_index": 1,
+            "valid": False,
+            "dominant_period_days": float("nan"),
+            "dominant_normalized_power": float("nan"),
+            "semidiurnal_band_power": float("nan"),
+            "semidiurnal_peak_to_background": float("nan"),
+            "diurnal_band_power": float("nan"),
+            "diurnal_peak_to_background": float("nan"),
+            "semiannual_band_power": float("nan"),
+            "semiannual_peak_to_background": float("nan"),
+            "annual_band_power": float("nan"),
+            "annual_peak_to_background": float("nan"),
+            "strongest_target": "",
+        },
+    ]
+    path = tmp_path / "feature_timescale_scores.csv"
+
+    _write_scores_csv(path, rows)
+
+    lines = path.read_text().splitlines()
+    assert lines[0].split(",") == list(rows[0])
+    assert len(lines) == 3
+
+
+def test_plot_writes_png_only(tmp_path: Path) -> None:
+    r'''Renderer writes a readable PNG and no vector side product.'''
+    from scripts.sae_temporal_spectrum import (
+        _plot_population_spectrum,
+        _population_quantiles,
+    )
+
+    result = _small_spectrum_result()
+    output = tmp_path / "figure_sae_timescales.png"
+    _plot_population_spectrum(
+        output,
+        result,
+        _population_quantiles(result, 2),
+        {
+            "semidiurnal": 0.5,
+            "diurnal": 1.0,
+            "semiannual": 182.62125,
+            "annual": 365.2425,
+        },
+        89.0,
+        65.0,
+        100,
+    )
+
+    import matplotlib.image as mpimg
+
+    assert mpimg.imread(output).ndim in (2, 3)
+    assert not list(tmp_path.glob("*.pdf"))
+    assert not list(tmp_path.glob("*.svg"))
+    assert not list(tmp_path.glob("*.tif*"))
