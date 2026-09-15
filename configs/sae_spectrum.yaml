@@ -1,0 +1,48 @@
+# Area-weighted temporal power spectra for the main layer-7 SAE.
+
+defaults:
+  - hydra: default
+  - _self_
+
+layer_index: 7
+cache_dir: data/sae/layer${layer_index}
+dict_dir: ${cache_dir}/dict_m4096_k32
+
+cache_path: ${cache_dir}/train.npy
+meta_path: ${cache_dir}/train_meta.npz
+sae_path: ${dict_dir}/sae.pt
+out_dir: ${dict_dir}/spectrum
+
+snapshots_per_batch: 16
+spectrum_features_per_batch: 64
+quantile_frequencies_per_batch: 512
+sample_interval_hours: 6.0
+period_min_days: 0.5
+period_max_days: 1000.0
+days_per_year: 365.2425
+target_half_width_cycles_per_year: 0.05
+background_bins_per_side: 20
+
+targets:
+  semidiurnal: 0.5
+  diurnal: 1.0
+  semiannual: 182.62125
+  annual: 365.2425
+
+output_names:
+  series: area_weighted_series.npy
+  scores: feature_timescale_scores.csv
+  summary: spectrum_summary.npz
+  figure: figure_sae_timescales.png
+
+figure_width_mm: 89.0
+figure_height_mm: 65.0
+figure_dpi: 600
+overwrite: false
+device: null
+logging_level: INFO
+exp_name: "sae_spectrum_l${layer_index}"
+
+hydra:
+  run:
+    dir: data/sae/runs/${exp_name}
