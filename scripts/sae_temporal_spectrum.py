@@ -10,6 +10,7 @@ r'''Area-weighted temporal power spectra for learned SAE features.'''
 # System modules
 import logging
 import os
+from dataclasses import dataclass
 from pathlib import Path
 from typing import Mapping, Sequence
 
@@ -340,3 +341,340 @@ def _encode_area_weighted_series(
         raise
     del series
     os.replace(temporary, output_path)
+
+
+@dataclass(frozen=True)
+class SpectrumResult:
+    r'''Retained normalized spectra and feature-validity bookkeeping.
+
+    Attributes
+    ----------
+    frequency_cycles_per_day : np.ndarray
+        Retained positive frequencies.
+    period_days : np.ndarray
+        Period corresponding to each retained frequency.
+    normalized_power : np.ndarray
+        Per-feature power normalized over all positive frequencies.
+    valid_feature : np.ndarray
+        Mask selecting features with non-zero temporal variance.
+    nyquist_period_days : float
+        Shortest resolvable period for the configured sampling interval.
+    '''
+
+    frequency_cycles_per_day: np.ndarray
+    period_days: np.ndarray
+    normalized_power: np.ndarray
+    valid_feature: np.ndarray
+    nyquist_period_days: float
+
+
+def _validate_period_limits(
+        n_samples: int,
+        sample_interval_hours: float,
+        period_min_days: float,
+        period_max_days: float,
+        target_periods: Sequence[float],
+) -> None:
+    r'''Validate the requested period interval against FFT resolution.
+
+    Parameters
+    ----------
+    n_samples : int
+        Number of evenly ordered temporal samples.
+    sample_interval_hours : float
+        Fixed physical sampling interval in hours.
+    period_min_days : float
+        Shortest retained period.
+    period_max_days : float
+        Longest retained period.
+    target_periods : Sequence[float]
+        Named physical periods that must lie inside the interval.
+
+    Raises
+    ------
+    ValueError
+        If the interval or any target is not resolvable.
+    '''
+    interval = float(sample_interval_hours) / 24.0
+    target = np.asarray(target_periods, dtype=np.float64)
+    valid = (
+        n_samples >= 3
+        and interval > 0.0
+        and period_min_days >= 2.0 * interval
+        and period_max_days <= n_samples * interval
+        and period_min_days < period_max_days
+        and np.all(np.isfinite(target))
+        and np.all(target >= period_min_days)
+        and np.all(target <= period_max_days)
+    )
+    if not valid:
+        raise ValueError(
+            "Configured periods are outside the resolvable range."
+        )
+
+
+def _compute_normalized_spectra(
+        series: np.ndarray,
+        sample_interval_hours: float,
+        period_min_days: float,
+        period_max_days: float,
+        features_per_batch: int,
+) -> SpectrumResult:
+    r'''Calculate full-record Hann-windowed one-sided periodograms.
+
+    Parameters
+    ----------
+    series : np.ndarray
+        Area-weighted series shaped ``(feature, time)``.
+    sample_interval_hours : float
+        Fixed physical interval between adjacent samples.
+    period_min_days : float
+        Shortest retained period.
+    period_max_days : float
+        Longest retained period.
+    features_per_batch : int
+        Number of feature FFTs evaluated together.
+
+    Returns
+    -------
+    SpectrumResult
+        Retained spectra and excluded-feature mask.
+
+    Raises
+    ------
+    ValueError
+        If inputs are non-finite, malformed, or unresolvable.
+    '''
+    values = np.asarray(series)
+    if values.ndim != 2 or not np.all(np.isfinite(values)):
+        raise ValueError(
+            "Feature series must be finite and two-dimensional."
+        )
+    if features_per_batch <= 0:
+        raise ValueError("features_per_batch must be positive.")
+    n_features, n_samples = values.shape
+    _validate_period_limits(
+        n_samples,
+        sample_interval_hours,
+        period_min_days,
+        period_max_days,
+        [],
+    )
+    interval = float(sample_interval_hours) / 24.0
+    frequency = np.fft.rfftfreq(n_samples, d=interval)[1:]
+    period = 1.0 / frequency
+    retained = (
+        (period >= period_min_days)
+        & (period <= period_max_days)
+    )
+    output = np.full(
+        (n_features, int(retained.sum())),
+        np.nan,
+        dtype=np.float32,
+    )
+    valid = np.zeros(n_features, dtype=bool)
+    window = np.hanning(n_samples)
+    for start in range(0, n_features, features_per_batch):
+        stop = min(start + features_per_batch, n_features)
+        chunk = np.asarray(values[start:stop], dtype=np.float64)
+        chunk -= chunk.mean(axis=1, keepdims=True)
+        nonzero = np.sum(chunk * chunk, axis=1) > 0.0
+        if not np.any(nonzero):
+            continue
+        transformed = np.fft.rfft(
+            chunk[nonzero] * window[None, :],
+            axis=1,
+        )[:, 1:]
+        power = np.abs(transformed) ** 2
+        if n_samples % 2 == 0:
+            power[:, :-1] *= 2.0
+        else:
+            power *= 2.0
+        total = power.sum(axis=1, keepdims=True)
+        usable = (
+            np.isfinite(total[:, 0])
+            & (total[:, 0] > 0.0)
+        )
+        index = start + np.flatnonzero(nonzero)[usable]
+        normalized = power[usable] / total[usable]
+        output[index] = normalized[:, retained].astype(
+            np.float32
+        )
+        valid[index] = True
+    return SpectrumResult(
+        frequency_cycles_per_day=frequency[retained],
+        period_days=period[retained],
+        normalized_power=output,
+        valid_feature=valid,
+        nyquist_period_days=2.0 * interval,
+    )
+
+
+def _target_indices(
+        frequency: np.ndarray,
+        period_days: float,
+        half_width_cycles_per_year: float,
+        days_per_year: float,
+) -> np.ndarray:
+    r'''Return FFT indices inside a fixed-width target-frequency band.
+
+    Parameters
+    ----------
+    frequency : np.ndarray
+        Retained frequencies in cycles per day.
+    period_days : float
+        Target period in days.
+    half_width_cycles_per_year : float
+        Common target half-width in cycles per year.
+    days_per_year : float
+        Conversion between annual and daily frequency.
+
+    Returns
+    -------
+    np.ndarray
+        Integer indices inside the clipped target band.
+    '''
+    center = 1.0 / float(period_days)
+    half_width = (
+        float(half_width_cycles_per_year) / float(days_per_year)
+    )
+    lower = max(0.0, center - half_width)
+    upper = min(float(frequency.max()), center + half_width)
+    return np.flatnonzero(
+        (frequency >= lower) & (frequency <= upper)
+    )
+
+
+def _local_peak_ratio(
+        frequency: np.ndarray,
+        power: np.ndarray,
+        band: np.ndarray,
+        bins_per_side: int,
+) -> float:
+    r'''Compare target peak power with nearby median background.
+
+    Parameters
+    ----------
+    frequency : np.ndarray
+        Retained frequency axis.
+    power : np.ndarray
+        Normalized power for one feature.
+    band : np.ndarray
+        Indices belonging to the target band.
+    bins_per_side : int
+        Maximum background bins taken on each available side.
+
+    Returns
+    -------
+    float
+        Peak-to-background ratio, or NaN without valid background.
+    '''
+    order = np.argsort(frequency)
+    positions = np.flatnonzero(np.isin(order, band))
+    first = int(positions.min())
+    last = int(positions.max())
+    background_positions = np.concatenate(
+        [
+            np.arange(max(0, first - bins_per_side), first),
+            np.arange(
+                last + 1,
+                min(len(order), last + 1 + bins_per_side),
+            ),
+        ]
+    )
+    background = power[order[background_positions]]
+    background = background[
+        np.isfinite(background) & (background > 0.0)
+    ]
+    if background.size == 0:
+        return float("nan")
+    return float(
+        power[band].max() / np.median(background)
+    )
+
+
+def _score_features(
+        result: SpectrumResult,
+        targets: Mapping[str, float],
+        half_width_cycles_per_year: float,
+        days_per_year: float,
+        background_bins_per_side: int,
+) -> list[dict[str, object]]:
+    r'''Calculate dominant-period and named-band scores per feature.
+
+    Parameters
+    ----------
+    result : SpectrumResult
+        Normalized retained feature spectra.
+    targets : Mapping[str, float]
+        Ordered names and target periods in days.
+    half_width_cycles_per_year : float
+        Common target frequency half-width.
+    days_per_year : float
+        Frequency-unit conversion constant.
+    background_bins_per_side : int
+        Nearby non-band bins used on each side.
+
+    Returns
+    -------
+    list[dict[str, object]]
+        One flat score record per feature.
+
+    Raises
+    ------
+    ValueError
+        If a target band contains no retained FFT bin.
+    '''
+    bands = {
+        name: _target_indices(
+            result.frequency_cycles_per_day,
+            period,
+            half_width_cycles_per_year,
+            days_per_year,
+        )
+        for name, period in targets.items()
+    }
+    if any(indices.size == 0 for indices in bands.values()):
+        raise ValueError(
+            "At least one target band has no FFT bin."
+        )
+    rows = []
+    for feature_index, is_valid in enumerate(
+            result.valid_feature,
+    ):
+        row: dict[str, object] = {
+            "feature_index": feature_index,
+            "valid": bool(is_valid),
+            "dominant_period_days": float("nan"),
+            "dominant_normalized_power": float("nan"),
+        }
+        for name in targets:
+            row[f"{name}_band_power"] = float("nan")
+            row[f"{name}_peak_to_background"] = float("nan")
+        row["strongest_target"] = ""
+        if is_valid:
+            power = result.normalized_power[feature_index]
+            peak_index = int(np.argmax(power))
+            row["dominant_period_days"] = float(
+                result.period_days[peak_index]
+            )
+            row["dominant_normalized_power"] = float(
+                power[peak_index]
+            )
+            band_power = {}
+            for name, indices in bands.items():
+                band_power[name] = float(power[indices].sum())
+                row[f"{name}_band_power"] = band_power[name]
+                ratio_name = f"{name}_peak_to_background"
+                row[ratio_name] = _local_peak_ratio(
+                    result.frequency_cycles_per_day,
+                    power,
+                    indices,
+                    background_bins_per_side,
+                )
+            row["strongest_target"] = max(
+                band_power,
+                key=band_power.__getitem__,
+            )
+        rows.append(row)
+    return rows
