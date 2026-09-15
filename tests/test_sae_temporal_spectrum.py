@@ -8,6 +8,7 @@ from pathlib import Path
 from hydra import compose, initialize_config_dir
 import numpy as np
 import pytest
+import torch
 
 # Internal modules
 
@@ -92,3 +93,112 @@ def test_cache_metadata_rejects_width_mismatch() -> None:
             np.array([-30.0, 30.0]),
             4,
         )
+
+
+class IdentityFeatureSAE(torch.nn.Module):
+    r'''Tiny encoder exposing the production interface.'''
+
+    def __init__(self) -> None:
+        super().__init__()
+        self.n_input = 2
+        self.n_dict = 2
+
+    def encode(
+            self,
+            values: torch.Tensor,
+    ) -> tuple[torch.Tensor, torch.Tensor]:
+        r'''Return values unchanged.'''
+        return values, values
+
+
+def test_encode_writes_only_weighted_series(
+        tmp_path: Path,
+) -> None:
+    r'''Streaming writes feature-by-time float32 output.'''
+    from scripts.sae_temporal_spectrum import (
+        _encode_area_weighted_series,
+    )
+
+    cache = np.array(
+        [
+            [[1.0, 2.0], [3.0, 6.0]],
+            [[5.0, 4.0], [1.0, 8.0]],
+        ],
+        dtype=np.float16,
+    )
+    output = tmp_path / "area_weighted_series.npy"
+
+    _encode_area_weighted_series(
+        IdentityFeatureSAE(),
+        cache,
+        np.array([0.25, 0.75]),
+        torch.device("cpu"),
+        1,
+        output,
+    )
+
+    actual = np.load(output)
+    np.testing.assert_allclose(
+        actual,
+        np.array([[2.5, 2.0], [5.0, 7.0]]),
+    )
+    assert actual.dtype == np.float32
+    assert not list(tmp_path.glob("*unweighted*"))
+    assert not list(tmp_path.glob("*.tmp.npy"))
+
+
+def test_existing_output_requires_overwrite(
+        tmp_path: Path,
+) -> None:
+    r'''A completed artifact prevents accidental replacement.'''
+    from scripts.sae_temporal_spectrum import (
+        _output_paths,
+        _refuse_existing_outputs,
+    )
+
+    paths = _output_paths(
+        tmp_path,
+        {
+            "series": "area_weighted_series.npy",
+            "scores": "feature_timescale_scores.csv",
+            "summary": "spectrum_summary.npz",
+            "figure": "figure_sae_timescales.png",
+        },
+    )
+    paths["figure"].touch()
+
+    with pytest.raises(FileExistsError, match="overwrite=true"):
+        _refuse_existing_outputs(paths, overwrite=False)
+
+
+def test_load_sae_rebuilds_checkpoint(tmp_path: Path) -> None:
+    r'''Checkpoint loading restores dimensions and frozen eval mode.'''
+    from MyModel.interpret import TopKSAE
+    from scripts.sae_temporal_spectrum import _load_sae
+
+    source = TopKSAE(
+        n_input=2,
+        n_dict=4,
+        k=1,
+        k_aux=2,
+        aux_alpha=0.125,
+    )
+    path = tmp_path / "sae.pt"
+    torch.save(
+        {
+            "state_dict": source.state_dict(),
+            "n_input": 2,
+            "n_dict": 4,
+            "k": 1,
+            "k_aux": 2,
+            "aux_alpha": 0.125,
+        },
+        path,
+    )
+
+    loaded = _load_sae(path, torch.device("cpu"))
+
+    assert loaded.n_input == 2
+    assert loaded.n_dict == 4
+    assert not loaded.training
+    assert not any(parameter.requires_grad for parameter in loaded.parameters())
