@@ -512,6 +512,8 @@ def test_plot_writes_png_only(tmp_path: Path) -> None:
             "semiannual": 182.62125,
             "annual": 365.2425,
         },
+        0.5,
+        1000.0,
         89.0,
         65.0,
         100,
@@ -523,6 +525,56 @@ def test_plot_writes_png_only(tmp_path: Path) -> None:
     assert not list(tmp_path.glob("*.pdf"))
     assert not list(tmp_path.glob("*.svg"))
     assert not list(tmp_path.glob("*.tif*"))
+
+
+def test_plot_uses_configured_period_boundaries(
+        tmp_path: Path,
+        monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    r'''Axes include the physical Nyquist and configured upper limit.'''
+    import matplotlib.axes
+
+    from scripts.sae_temporal_spectrum import (
+        _plot_population_spectrum,
+        _population_quantiles,
+    )
+
+    captured = []
+    original = matplotlib.axes.Axes.set_xlim
+
+    def capture_limits(
+            axis: object,
+            *args: object,
+            **kwargs: object,
+    ) -> object:
+        r'''Record explicit limits while retaining Matplotlib behavior.'''
+        if len(args) >= 2:
+            captured.append((args[0], args[1]))
+        return original(axis, *args, **kwargs)
+
+    monkeypatch.setattr(
+        matplotlib.axes.Axes, "set_xlim", capture_limits
+    )
+    result = _small_spectrum_result()
+
+    _plot_population_spectrum(
+        tmp_path / "bounded.png",
+        result,
+        _population_quantiles(result, 2),
+        {
+            "semidiurnal": 0.5,
+            "diurnal": 1.0,
+            "semiannual": 182.62125,
+            "annual": 365.2425,
+        },
+        period_min_days=0.5,
+        period_max_days=1000.0,
+        width_mm=89.0,
+        height_mm=65.0,
+        dpi=80,
+    )
+
+    assert (0.5, 1000.0) in captured
 
 
 def test_missing_source_path_fails_first(tmp_path: Path) -> None:

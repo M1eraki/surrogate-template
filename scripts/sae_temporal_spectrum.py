@@ -907,6 +907,8 @@ def _plot_population_spectrum(
         result: SpectrumResult,
         quantiles: Mapping[str, np.ndarray],
         targets: Mapping[str, float],
+        period_min_days: float,
+        period_max_days: float,
         width_mm: float,
         height_mm: float,
         dpi: int,
@@ -923,6 +925,10 @@ def _plot_population_spectrum(
         Median and interquartile power curves.
     targets : Mapping[str, float]
         Target names and periods in days.
+    period_min_days : float
+        Configured left boundary of the logarithmic period axis.
+    period_max_days : float
+        Configured right boundary of the logarithmic period axis.
     width_mm : float
         Figure width in millimetres.
     height_mm : float
@@ -1009,7 +1015,7 @@ def _plot_population_spectrum(
             )
         axis.set_xscale("log")
         axis.set_yscale("log")
-        axis.set_xlim(float(period.min()), float(period.max()))
+        axis.set_xlim(period_min_days, period_max_days)
         axis.set_xlabel("Period (days)")
         axis.set_ylabel("Normalized power")
         axis.legend(
@@ -1172,6 +1178,8 @@ def spectrum_task(cfg: DictConfig) -> None:
         result,
         quantiles,
         targets,
+        float(cfg.period_min_days),
+        float(cfg.period_max_days),
         float(cfg.figure_width_mm),
         float(cfg.figure_height_mm),
         int(cfg.figure_dpi),
