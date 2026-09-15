@@ -16,7 +16,9 @@ from pathlib import Path
 from typing import Mapping, Sequence
 
 # External modules
+import hydra
 import numpy as np
+from omegaconf import DictConfig
 
 # Internal modules
 
@@ -1029,3 +1031,179 @@ def _plot_population_spectrum(
         )
         plt.close(figure)
     os.replace(temporary, path)
+
+
+def _validate_source_paths(
+        cache_path: Path,
+        meta_path: Path,
+        sae_path: Path,
+) -> None:
+    r'''Require all source artifacts before starting expensive work.
+
+    Parameters
+    ----------
+    cache_path : pathlib.Path
+        Normalized activation cache.
+    meta_path : pathlib.Path
+        Cache metadata archive.
+    sae_path : pathlib.Path
+        Trained SAE checkpoint.
+
+    Raises
+    ------
+    FileNotFoundError
+        If any required source file is missing.
+    '''
+    for label, path in (
+        ("cache", cache_path),
+        ("metadata", meta_path),
+        ("SAE checkpoint", sae_path),
+    ):
+        if not path.is_file():
+            raise FileNotFoundError(f"Missing {label}: {path}")
+
+
+def spectrum_task(cfg: DictConfig) -> None:
+    r'''Run weighted encoding, spectral analysis, and PNG export.
+
+    Parameters
+    ----------
+    cfg : DictConfig
+        Composed Hydra configuration.
+    '''
+    import torch
+
+    cache_path = Path(cfg.cache_path)
+    meta_path = Path(cfg.meta_path)
+    sae_path = Path(cfg.sae_path)
+    out_dir = Path(cfg.out_dir)
+    names = {
+        key: str(value)
+        for key, value in cfg.output_names.items()
+    }
+    paths = _output_paths(out_dir, names)
+    _validate_source_paths(cache_path, meta_path, sae_path)
+    _refuse_existing_outputs(paths, bool(cfg.overwrite))
+
+    device = torch.device(
+        cfg.device
+        if cfg.get("device", None) is not None
+        else ("cuda" if torch.cuda.is_available() else "cpu")
+    )
+    cache = np.load(cache_path, mmap_mode="r")
+    with np.load(meta_path) as metadata:
+        times = np.asarray(
+            metadata["times"], dtype=np.float64
+        )
+        token_lat = np.asarray(
+            metadata["token_lat"], dtype=np.float64
+        )
+    sae = _load_sae(sae_path, device)
+    _validate_cache_metadata(
+        cache.shape,
+        times,
+        token_lat,
+        sae.n_input,
+    )
+    targets = {
+        key: float(value)
+        for key, value in cfg.targets.items()
+    }
+    _validate_period_limits(
+        cache.shape[0],
+        float(cfg.sample_interval_hours),
+        float(cfg.period_min_days),
+        float(cfg.period_max_days),
+        list(targets.values()),
+    )
+
+    out_dir.mkdir(parents=True, exist_ok=True)
+    main_logger.info(
+        "Encoding %d snapshots on %s with cosine-latitude weights",
+        cache.shape[0],
+        device,
+    )
+    _encode_area_weighted_series(
+        sae,
+        cache,
+        _area_weights(token_lat),
+        device,
+        int(cfg.snapshots_per_batch),
+        paths["series"],
+    )
+    series = np.load(paths["series"], mmap_mode="r")
+    result = _compute_normalized_spectra(
+        series,
+        float(cfg.sample_interval_hours),
+        float(cfg.period_min_days),
+        float(cfg.period_max_days),
+        int(cfg.spectrum_features_per_batch),
+    )
+    scores = _score_features(
+        result,
+        targets,
+        float(cfg.target_half_width_cycles_per_year),
+        float(cfg.days_per_year),
+        int(cfg.background_bins_per_side),
+    )
+    quantiles = _population_quantiles(
+        result,
+        int(cfg.quantile_frequencies_per_batch),
+    )
+    _validate_spectrum_outputs(result, quantiles)
+    _write_scores_csv(paths["scores"], scores)
+    _write_summary_npz(
+        paths["summary"],
+        result,
+        quantiles,
+        targets,
+        {
+            "sample_interval_hours": float(
+                cfg.sample_interval_hours
+            ),
+            "source_cache_path": str(cache_path),
+            "source_meta_path": str(meta_path),
+            "source_sae_path": str(sae_path),
+        },
+        float(cfg.target_half_width_cycles_per_year),
+    )
+    _plot_population_spectrum(
+        paths["figure"],
+        result,
+        quantiles,
+        targets,
+        float(cfg.figure_width_mm),
+        float(cfg.figure_height_mm),
+        int(cfg.figure_dpi),
+    )
+    main_logger.info(
+        "Valid features: %d; excluded: %d",
+        int(result.valid_feature.sum()),
+        int((~result.valid_feature).sum()),
+    )
+    main_logger.info(
+        "Frequency axis uses sample order and fixed dt=%.3f hours",
+        float(cfg.sample_interval_hours),
+    )
+    for path in paths.values():
+        main_logger.info("Wrote %s", path)
+
+
+@hydra.main(
+    version_base=None,
+    config_path="../configs/",
+    config_name="sae_spectrum",
+)
+def main_spectrum(cfg: DictConfig) -> None:
+    r'''Run the configured area-weighted SAE spectrum workflow.
+
+    Parameters
+    ----------
+    cfg : DictConfig
+        Composed Hydra configuration.
+    '''
+    spectrum_task(cfg)
+
+
+if __name__ == "__main__":
+    main_spectrum()

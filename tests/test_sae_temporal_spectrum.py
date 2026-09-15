@@ -7,6 +7,7 @@ from pathlib import Path
 # External modules
 from hydra import compose, initialize_config_dir
 import numpy as np
+from omegaconf import OmegaConf
 import pytest
 import torch
 
@@ -201,7 +202,10 @@ def test_load_sae_rebuilds_checkpoint(tmp_path: Path) -> None:
     assert loaded.n_input == 2
     assert loaded.n_dict == 4
     assert not loaded.training
-    assert not any(parameter.requires_grad for parameter in loaded.parameters())
+    assert not any(
+        parameter.requires_grad
+        for parameter in loaded.parameters()
+    )
 
 
 def _cosine(period_days: float, n_samples: int) -> np.ndarray:
@@ -519,3 +523,87 @@ def test_plot_writes_png_only(tmp_path: Path) -> None:
     assert not list(tmp_path.glob("*.pdf"))
     assert not list(tmp_path.glob("*.svg"))
     assert not list(tmp_path.glob("*.tif*"))
+
+
+def test_missing_source_path_fails_first(tmp_path: Path) -> None:
+    r'''Missing cache, metadata, or checkpoint fails preflight.'''
+    from scripts.sae_temporal_spectrum import (
+        _validate_source_paths,
+    )
+
+    with pytest.raises(FileNotFoundError, match="cache"):
+        _validate_source_paths(
+            tmp_path / "cache.npy",
+            tmp_path / "meta.npz",
+            tmp_path / "sae.pt",
+        )
+
+
+def test_spectrum_task_writes_exact_output_set(
+        tmp_path: Path,
+        monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    r'''Tiny end-to-end run writes the four approved artifacts.'''
+    from scripts.sae_temporal_spectrum import spectrum_task
+
+    cache = np.zeros((400, 2, 2), dtype=np.float16)
+    cache[:, :, 0] = _cosine(1.0, 400)[:, None]
+    cache[:, :, 1] = _cosine(25.0, 400)[:, None]
+    cache_path = tmp_path / "cache.npy"
+    meta_path = tmp_path / "meta.npz"
+    sae_path = tmp_path / "sae.pt"
+    out_dir = tmp_path / "spectrum"
+    np.save(cache_path, cache)
+    np.savez(
+        meta_path,
+        times=np.arange(400, dtype=np.float64),
+        token_lat=np.array([-30.0, 30.0]),
+    )
+    sae_path.touch()
+    monkeypatch.setattr(
+        "scripts.sae_temporal_spectrum._load_sae",
+        lambda path, device: IdentityFeatureSAE(),
+    )
+    cfg = OmegaConf.create(
+        {
+            "cache_path": str(cache_path),
+            "meta_path": str(meta_path),
+            "sae_path": str(sae_path),
+            "out_dir": str(out_dir),
+            "snapshots_per_batch": 32,
+            "spectrum_features_per_batch": 1,
+            "quantile_frequencies_per_batch": 32,
+            "sample_interval_hours": 6.0,
+            "period_min_days": 0.5,
+            "period_max_days": 100.0,
+            "days_per_year": 365.2425,
+            "target_half_width_cycles_per_year": 100.0,
+            "background_bins_per_side": 2,
+            "targets": {
+                "semidiurnal": 0.5,
+                "diurnal": 1.0,
+                "semiannual": 20.0,
+                "annual": 50.0,
+            },
+            "output_names": {
+                "series": "area_weighted_series.npy",
+                "scores": "feature_timescale_scores.csv",
+                "summary": "spectrum_summary.npz",
+                "figure": "figure_sae_timescales.png",
+            },
+            "figure_width_mm": 89.0,
+            "figure_height_mm": 65.0,
+            "figure_dpi": 80,
+            "overwrite": False,
+            "device": "cpu",
+        }
+    )
+
+    spectrum_task(cfg)
+
+    assert sorted(path.name for path in out_dir.iterdir()) == [
+        "area_weighted_series.npy",
+        "feature_timescale_scores.csv",
+        "figure_sae_timescales.png",
+        "spectrum_summary.npz",
+    ]
