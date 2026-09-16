@@ -1,46 +1,6 @@
-from .forecast_module import ForecastModule
-from .geoarches_det_forecast_module import (
-    GeoArchesDetForecastModule,
-)
-from .geoarches_det_train_module import (
-    GeoArchesDetTrainModule,
-)
-from .same_arch_flow_forecast_module import (
-    SameArchFlowForecastModule,
-)
-from .same_arch_flow_crps_train_module import (
-    SameArchFlowCRPSTrainModule,
-)
-from .same_arch_flow_train_module import (
-    SameArchFlowTrainModule,
-)
-from .same_arch_det_crps_forecast_module import (
-    SameArchDetCRPSForecastModule,
-)
-from .same_arch_det_crps_train_module import (
-    SameArchDetCRPSTrainModule,
-)
-from .same_arch_forecast_module import SameArchForecastModule
-from .same_arch_train_module import SameArchTrainModule
-from .single_state_residual import (
-    SingleStateResidualForecastModule,
-    SingleStateResidualTrainingModule,
-)
-from .train_module import TrainingModule
+"""Project-owned modules layered on top of Flow framework packages."""
+
+from .data_module import MyModelTrainDataModule
 
 
-__all__ = [
-    "ForecastModule",
-    "GeoArchesDetForecastModule",
-    "GeoArchesDetTrainModule",
-    "SameArchFlowCRPSTrainModule",
-    "SameArchFlowForecastModule",
-    "SameArchFlowTrainModule",
-    "SameArchDetCRPSForecastModule",
-    "SameArchDetCRPSTrainModule",
-    "SameArchForecastModule",
-    "SameArchTrainModule",
-    "SingleStateResidualForecastModule",
-    "SingleStateResidualTrainingModule",
-    "TrainingModule",
-]
+__all__ = ["MyModelTrainDataModule"]

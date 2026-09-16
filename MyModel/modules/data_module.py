@@ -17,9 +17,10 @@ import torch.distributed as dist
 from torch.utils.data import DataLoader, Sampler
 
 # Internal modules
-from .dataset import TrainDataset
+from flow_train.data import TrainDataset
 
 __all__ = [
+    "MyModelTrainDataModule",
     "TrainDataModule",
 ]
 
@@ -109,13 +110,16 @@ class _ReplicatedDistributedSampler(Sampler[int]):
         self.epoch = int(epoch)
 
 
-class TrainDataModule(pl.LightningDataModule):
+class MyModelTrainDataModule(pl.LightningDataModule):
     """
     PyTorch Lightning DataModule for training data stored in zarr format.
 
     Provides train and validation dataloaders for the surrogate model training
     pipeline.
     """
+
+    dataset_class = TrainDataset
+
     def __init__(
             self,
             data_path: str,
@@ -264,7 +268,7 @@ class TrainDataModule(pl.LightningDataModule):
             One of 'fit', 'validate', or 'predict'.
         """
         if stage == "fit":
-            self._train_dataset = TrainDataset(
+            self._train_dataset = self.dataset_class(
                 self._resolve_split_path("train"),
                 state_variables=self.state_variables,
                 forcing_variables=self.forcing_variables,
@@ -274,7 +278,7 @@ class TrainDataModule(pl.LightningDataModule):
                 n_step_size=self.n_step_size
             )
         if stage in ("fit", "validate"):
-            self._val_dataset = TrainDataset(
+            self._val_dataset = self.dataset_class(
                 self._resolve_split_path("val"),
                 state_variables=self.state_variables,
                 forcing_variables=self.forcing_variables,
@@ -309,3 +313,9 @@ class TrainDataModule(pl.LightningDataModule):
             num_workers=self.n_workers,
             persistent_workers=self.n_workers > 0,
         )
+
+
+# Historical configs used both ``MyModel.data.TrainDataModule`` and
+# ``MyModel.modules.data_module.TrainDataModule``.  Keep those targets as
+# aliases while making the project-owned adapter explicit.
+TrainDataModule = MyModelTrainDataModule
