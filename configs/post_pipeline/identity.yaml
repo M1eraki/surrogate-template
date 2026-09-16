@@ -1,1 +1,1 @@
-_target_: MyModel.pipelines.PostPipeline
+_target_: flow_core.post_processing.PostPipeline

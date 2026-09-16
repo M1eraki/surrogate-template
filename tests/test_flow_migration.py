@@ -1,11 +1,17 @@
 """Integration contract for the Flow framework migration."""
 
 from flow_train.data import TrainDataset
+from flow_core.post_processing.module import PostModule
+from flow_core.pre_processing.module import PreModule
 
 from MyModel.data import TrainDataModule
 from MyModel.modules.data_module import (
     MyModelTrainDataModule,
     _ReplicatedDistributedSampler,
+)
+from MyModel.modules.single_state_processing import (
+    SingleStateResidualPrediction,
+    SingleStateSelectionNormalization,
 )
 
 
@@ -42,3 +48,8 @@ def test_replicated_sampler_remains_project_owned() -> None:
     assert _ReplicatedDistributedSampler.__module__ == (
         "MyModel.modules.data_module"
     )
+
+
+def test_single_state_processors_use_flow_bases() -> None:
+    assert issubclass(SingleStateSelectionNormalization, PreModule)
+    assert issubclass(SingleStateResidualPrediction, PostModule)
