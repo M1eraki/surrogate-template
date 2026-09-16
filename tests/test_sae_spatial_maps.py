@@ -3,6 +3,7 @@ r'''Tests for SAE top-feature spatial activation maps.'''
 
 # System modules
 from pathlib import Path
+from typing import Sequence
 
 # External modules
 from hydra import compose, initialize_config_dir
@@ -114,3 +115,76 @@ def test_score_inputs_reject_invalid_values(
 
     with pytest.raises(ValueError, match=message):
         _total_activation_scores(geo_mean, n_snapshots)
+
+
+def test_token_coordinates_restore_longitude_major_grid() -> None:
+    r'''Latitude varies fastest in the flattened token sequence.'''
+    from scripts.plot_sae_spatial_maps import (
+        _grid_coordinates,
+        _panel_field,
+    )
+
+    token_lon = np.array([0.0, 0.0, 90.0, 90.0])
+    token_lat = np.array([-45.0, 45.0, -45.0, 45.0])
+    lon, lat = _grid_coordinates(token_lon, token_lat, (2, 2))
+    field = _panel_field(np.array([[1.0, 2.0], [3.0, 4.0]]))
+
+    np.testing.assert_allclose(lon, [0.0, 90.0])
+    np.testing.assert_allclose(lat, [-45.0, 45.0])
+    np.testing.assert_allclose(field, [[1.0, 3.0], [2.0, 4.0]])
+
+
+def test_panel_style_masks_zero_and_uses_own_linear_maximum() -> None:
+    r'''Each feature has a zero-to-own-maximum linear color range.'''
+    from scripts.plot_sae_spatial_maps import _panel_style
+
+    field_a = np.array([[0.0, 2.0], [1.0, 4.0]])
+    field_b = np.array([[0.0, 20.0], [10.0, 40.0]])
+    masked_a, norm_a, cmap_a = _panel_style(
+        field_a, "viridis", "#ffffff"
+    )
+    masked_b, norm_b, _ = _panel_style(
+        field_b, "viridis", "#ffffff"
+    )
+
+    assert masked_a.mask[0, 0]
+    assert masked_b.mask[0, 0]
+    assert norm_a.vmin == 0.0
+    assert norm_a.vmax == 4.0
+    assert norm_b.vmin == 0.0
+    assert norm_b.vmax == 40.0
+    assert cmap_a.get_bad()[:3] == pytest.approx((1.0, 1.0, 1.0))
+
+
+@pytest.mark.parametrize(
+    "token_lon,token_lat,message",
+    [
+        (
+            [0.0, 90.0, 0.0, 90.0],
+            [-45.0, -45.0, 45.0, 45.0],
+            "longitude-major",
+        ),
+        (
+            [0.0, 0.0, 90.0],
+            [-45.0, 45.0, -45.0],
+            "token count",
+        ),
+        (
+            [0.0, np.nan, 90.0, 90.0],
+            [-45.0, 45.0, -45.0, 45.0],
+            "finite",
+        ),
+    ],
+)
+def test_grid_coordinates_reject_bad_metadata(
+        token_lon: Sequence[float],
+        token_lat: Sequence[float],
+        message: str,
+) -> None:
+    r'''Coordinates must match atlas token ordering exactly.'''
+    from scripts.plot_sae_spatial_maps import _grid_coordinates
+
+    with pytest.raises(ValueError, match=message):
+        _grid_coordinates(
+            np.asarray(token_lon), np.asarray(token_lat), (2, 2)
+        )
