@@ -228,3 +228,75 @@ def test_sae_forecast_uses_flow_runtime() -> None:
     assert forecast_sae.run_forecast.__module__.startswith("flow_forecast")
     source = inspect.getsource(forecast_sae.run_local_forecast_sae)
     assert "n_persist_flush=cfg.dask.n_persist_flush" in source
+
+
+def test_project_tensor_helpers_remain_owned_and_functional() -> None:
+    from MyModel.modules.utils import preprocess_data, process_inputs
+    from MyModel.pipelines import PostPipeline, PrePipeline
+
+    class DifferencePost(torch.nn.Module):
+        def to_latent(
+            self,
+            target: torch.Tensor,
+            initial: torch.Tensor,
+            *args: object,
+            **kwargs: object,
+        ) -> torch.Tensor:
+            return target - initial
+
+        def forward(
+            self,
+            prediction: torch.Tensor,
+            initial: torch.Tensor,
+            *args: object,
+            **kwargs: object,
+        ) -> torch.Tensor:
+            return prediction + initial
+
+    states_surface = torch.arange(2 * 3 * 2 * 2 * 2).reshape(
+        2, 3, 2, 2, 2
+    ).float()
+    states_levels = torch.arange(2 * 3 * 2 * 3 * 2 * 2).reshape(
+        2, 3, 2, 3, 2, 2
+    ).float()
+    pre_pipeline = PrePipeline(
+        states_surface=torch.nn.Identity(),
+        states_levels=torch.nn.Identity(),
+    )
+    post_pipeline = PostPipeline(
+        states_surface=DifferencePost(),
+        states_levels=DifferencePost(),
+    )
+
+    inputs = process_inputs(
+        states_surface[:, :-1], states_levels[:, :-1], pre_pipeline
+    )
+    prepared, latent_surface, latent_levels = preprocess_data(
+        states_surface,
+        states_levels,
+        pre_pipeline,
+        post_pipeline,
+    )
+
+    assert inputs.shape == (2, 16, 2, 2)
+    torch.testing.assert_close(prepared, inputs)
+    torch.testing.assert_close(
+        latent_surface,
+        states_surface[:, -1] - states_surface[:, -2],
+    )
+    torch.testing.assert_close(
+        latent_levels,
+        states_levels[:, -1] - states_levels[:, -2],
+    )
+
+
+def test_forecast_compatibility_exports_point_to_flow() -> None:
+    from flow_forecast.forecast.output import OutputWriter
+    from flow_forecast.forecast.validation import ForecastStoreBuilder
+    from MyModel.forecast.output import OutputWriter as CompatibilityWriter
+    from MyModel.forecast.validation import (
+        ForecastStoreBuilder as CompatibilityBuilder,
+    )
+
+    assert CompatibilityWriter is OutputWriter
+    assert CompatibilityBuilder is ForecastStoreBuilder
