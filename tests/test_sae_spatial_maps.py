@@ -154,6 +154,7 @@ def test_panel_style_masks_zero_and_uses_own_linear_maximum() -> None:
     assert norm_b.vmin == 0.0
     assert norm_b.vmax == 40.0
     assert cmap_a.get_bad()[:3] == pytest.approx((1.0, 1.0, 1.0))
+    assert cmap_a.get_bad()[3] == 0.0
 
 
 @pytest.mark.parametrize(
@@ -188,3 +189,48 @@ def test_grid_coordinates_reject_bad_metadata(
         _grid_coordinates(
             np.asarray(token_lon), np.asarray(token_lat), (2, 2)
         )
+
+
+def test_render_has_twenty_map_axes_and_no_colorbar(monkeypatch) -> None:
+    r'''The figure is exactly a 4-column by 5-row map grid.'''
+    import matplotlib.pyplot as plt
+    from cartopy.mpl.geoaxes import GeoAxes
+    from scripts.plot_sae_spatial_maps import _render_feature_maps
+
+    monkeypatch.setattr(
+        GeoAxes,
+        "coastlines",
+        lambda self, *args, **kwargs: self,
+    )
+    n_features, n_lon, n_lat = 20, 2, 2
+    geo_mean = np.arange(
+        1,
+        n_features * n_lon * n_lat + 1,
+        dtype=float,
+    ).reshape(n_features, n_lon, n_lat)
+    figure = _render_feature_maps(
+        geo_mean=geo_mean,
+        feature_ids=np.arange(n_features),
+        scores=np.arange(n_features, dtype=float) + 1.0,
+        longitude=np.array([0.0, 180.0]),
+        latitude=np.array([-45.0, 45.0]),
+        panel_rows=5,
+        panel_columns=4,
+        colormap="viridis",
+        zero_color="#ff0000",
+        central_longitude=180.0,
+        coastline_resolution="110m",
+        coastline_linewidth=0.35,
+        gridline_linewidth=0.20,
+        figure_width_mm=183.0,
+        figure_height_mm=230.0,
+    )
+
+    assert len(figure.axes) == 20
+    assert [axis.get_title() for axis in figure.axes][0].startswith(
+        "#01  F0  S="
+    )
+    assert figure.axes[0].get_facecolor()[:3] == pytest.approx(
+        (1.0, 0.0, 0.0)
+    )
+    plt.close(figure)

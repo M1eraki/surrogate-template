@@ -12,7 +12,10 @@ import logging
 from typing import Sequence
 
 # External modules
+import cartopy.crs as ccrs
+from cartopy.util import add_cyclic_point
 import matplotlib as mpl
+import matplotlib.pyplot as plt
 import numpy as np
 
 # Internal modules
@@ -189,5 +192,133 @@ def _panel_style(
         )
     masked = np.ma.masked_equal(values, 0.0)
     cmap = mpl.colormaps[colormap].copy()
-    cmap.set_bad(zero_color)
+    # Cartopy's wrapped pcolormesh requires masked cells to be fully
+    # transparent.  The axes background supplies their visible color.
+    cmap.set_bad(zero_color, alpha=0.0)
     return masked, mpl.colors.Normalize(0.0, maximum), cmap
+
+
+def _render_feature_maps(
+        geo_mean: np.ndarray,
+        feature_ids: np.ndarray,
+        scores: np.ndarray,
+        longitude: np.ndarray,
+        latitude: np.ndarray,
+        panel_rows: int,
+        panel_columns: int,
+        colormap: str,
+        zero_color: str,
+        central_longitude: float,
+        coastline_resolution: str,
+        coastline_linewidth: float,
+        gridline_linewidth: float,
+        figure_width_mm: float,
+        figure_height_mm: float,
+) -> plt.Figure:
+    r'''Render independently normalized maps without colorbars.
+
+    Parameters
+    ----------
+    geo_mean : np.ndarray
+        Time-mean atlas maps shaped ``(feature, longitude, latitude)``.
+    feature_ids : np.ndarray
+        Selected features in display order.
+    scores : np.ndarray
+        Total summed activation for every atlas feature.
+    longitude, latitude : np.ndarray
+        One-dimensional token-centre coordinates.
+    panel_rows, panel_columns : int
+        Small-multiple layout.
+    colormap, zero_color : str
+        Sequential map palette and exact-zero color.
+    central_longitude : float
+        Central longitude for the Plate Carree display projection.
+    coastline_resolution : str
+        Cartopy Natural Earth coastline resolution.
+    coastline_linewidth, gridline_linewidth : float
+        Geographic overlay widths in points.
+    figure_width_mm, figure_height_mm : float
+        Final canvas dimensions in millimetres.
+
+    Returns
+    -------
+    matplotlib.figure.Figure
+        Figure containing only the requested geographic panel axes.
+
+    Raises
+    ------
+    ValueError
+        If layout or score dimensions are inconsistent.
+    '''
+    feature_ids = np.asarray(feature_ids, dtype=np.int64)
+    if panel_rows * panel_columns != feature_ids.size:
+        raise ValueError(
+            "Panel rows times columns must equal top_n."
+        )
+    if np.asarray(scores).shape != (geo_mean.shape[0],):
+        raise ValueError(
+            "Score count must match atlas feature count."
+        )
+
+    projection = ccrs.PlateCarree(
+        central_longitude=float(central_longitude)
+    )
+    figure, axes = plt.subplots(
+        panel_rows,
+        panel_columns,
+        figsize=(
+            figure_width_mm / 25.4,
+            figure_height_mm / 25.4,
+        ),
+        subplot_kw={"projection": projection},
+        squeeze=False,
+    )
+    for rank, (axis, feature_id) in enumerate(
+            zip(axes.ravel(), feature_ids), start=1,
+    ):
+        axis.set_facecolor(zero_color)
+        field = _panel_field(geo_mean[feature_id])
+        field, norm, cmap = _panel_style(
+            field, colormap, zero_color
+        )
+        cyclic, cyclic_lon = add_cyclic_point(
+            field, coord=longitude, axis=1
+        )
+        axis.pcolormesh(
+            cyclic_lon,
+            latitude,
+            cyclic,
+            transform=ccrs.PlateCarree(),
+            shading="auto",
+            cmap=cmap,
+            norm=norm,
+            rasterized=True,
+        )
+        axis.set_global()
+        axis.coastlines(
+            resolution=coastline_resolution,
+            linewidth=coastline_linewidth,
+            color="#303030",
+        )
+        axis.gridlines(
+            draw_labels=False,
+            linewidth=gridline_linewidth,
+            color="#777777",
+            alpha=0.45,
+            linestyle=":",
+        )
+        axis.set_title(
+            f"#{rank:02d}  F{feature_id}  "
+            f"S={scores[feature_id]:.3e}",
+            fontsize=6.5,
+            pad=2.0,
+        )
+    figure.subplots_adjust(
+        left=0.015,
+        right=0.985,
+        bottom=0.015,
+        top=0.985,
+        wspace=0.035,
+        hspace=0.11,
+    )
+    return figure
