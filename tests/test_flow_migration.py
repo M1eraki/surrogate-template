@@ -1,6 +1,10 @@
 """Integration contract for the Flow framework migration."""
 
+import torch
+
 from flow_train.data import TrainDataset
+from flow_train import TrainingModule
+from flow_core.inference import InferenceModule
 from flow_core.post_processing.module import PostModule
 from flow_core.pre_processing.module import PreModule
 
@@ -53,3 +57,47 @@ def test_replicated_sampler_remains_project_owned() -> None:
 def test_single_state_processors_use_flow_bases() -> None:
     assert issubclass(SingleStateSelectionNormalization, PreModule)
     assert issubclass(SingleStateResidualPrediction, PostModule)
+
+
+def test_project_modules_use_flow_bases() -> None:
+    from MyModel.modules import (
+        GeoArchesDetForecastModule,
+        GeoArchesDetTrainModule,
+        SameArchForecastModule,
+        SameArchTrainModule,
+    )
+
+    assert issubclass(SameArchTrainModule, TrainingModule)
+    assert issubclass(GeoArchesDetTrainModule, TrainingModule)
+    assert issubclass(SameArchForecastModule, InferenceModule)
+    assert issubclass(GeoArchesDetForecastModule, InferenceModule)
+
+
+def test_legacy_module_bases_are_flow_aliases() -> None:
+    from MyModel.modules.forecast_module import ForecastModule
+    from MyModel.modules.train_module import TrainingModule as LegacyTraining
+
+    assert ForecastModule is InferenceModule
+    assert LegacyTraining is TrainingModule
+
+
+def test_project_residual_training_preserves_configured_adamw_betas() -> None:
+    from MyModel.modules.single_state_residual import (
+        SingleStateResidualTrainingModule,
+    )
+    from MyModel.pipelines import PostPipeline, PrePipeline
+
+    module = SingleStateResidualTrainingModule(
+        network=torch.nn.Linear(2, 2),
+        pre_pipeline=PrePipeline(state=torch.nn.Identity()),
+        post_pipeline=PostPipeline(state=torch.nn.Identity()),
+        state_key="state",
+        betas=(0.9, 0.999),
+        lr_warmup_steps=0,
+        total_steps=1,
+    )
+    optimizer = module.configure_optimizers()["optimizer"]
+
+    assert {group["betas"] for group in optimizer.param_groups} == {
+        (0.9, 0.999)
+    }

@@ -10,14 +10,14 @@ from typing import Optional
 import torch
 
 # Internal modules
-from .forecast_module import ForecastModule
+from flow_core.inference import InferenceModule
 from MyModel.pipelines import PostPipeline, PrePipeline
 
 
 main_logger = logging.getLogger(__name__)
 
 
-class SameArchDetCRPSForecastModule(ForecastModule):
+class SameArchDetCRPSForecastModule(InferenceModule):
     r'''Sample one residual member per batch row with a CRPS model.'''
 
     def __init__(

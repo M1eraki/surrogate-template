@@ -21,7 +21,7 @@ except ImportError:  # pragma: no cover - depends on torch build
 # Internal modules
 from .same_arch_flow_utils import torch_load_weights
 from .single_state_residual import _load_lat_weights
-from .train_module import TrainingModule
+from flow_train import TrainingModule
 from MyModel.pipelines import PostPipeline, PrePipeline
 
 
@@ -153,8 +153,8 @@ class SameArchDetCRPSTrainModule(TrainingModule):
             weight_decay=weight_decay,
             ema_rate=ema_rate,
             epsilon=epsilon,
-            betas=betas,
         )
+        self.betas = (float(betas[0]), float(betas[1]))
         if single_gpu_ens < 2:
             raise ValueError(
                 f"single_gpu_ens must be >= 2, got {single_gpu_ens}."
@@ -204,6 +204,13 @@ class SameArchDetCRPSTrainModule(TrainingModule):
     def on_train_end(self) -> None:
         r'''Skip EMA batch-norm refresh for dict batches.'''
         return None
+
+    def configure_optimizers(self) -> Dict[str, Any]:
+        r'''Use Flow's optimizer schedule with the configured AdamW betas.'''
+        config = super().configure_optimizers()
+        for group in config["optimizer"].param_groups:
+            group["betas"] = self.betas
+        return config
 
     @staticmethod
     def _world_size() -> int:

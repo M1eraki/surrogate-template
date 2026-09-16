@@ -15,7 +15,7 @@ from typing import Iterable
 import torch
 
 # Internal modules
-from .forecast_module import ForecastModule
+from flow_core.inference import InferenceModule
 from .same_arch_flow_utils import (
     broadcast_channel_stats,
     channels_to_truth,
@@ -29,7 +29,7 @@ from MyModel.pipelines import PostPipeline, PrePipeline
 main_logger = logging.getLogger(__name__)
 
 
-class SameArchFlowForecastModule(ForecastModule):
+class SameArchFlowForecastModule(InferenceModule):
     r'''Autoregressively sample residuals with the flow-matching model.'''
 
     def __init__(

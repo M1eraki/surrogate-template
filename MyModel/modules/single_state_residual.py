@@ -15,8 +15,8 @@ from typing import Any, Dict, Iterable, Optional
 import torch
 
 # Internal modules
-from .forecast_module import ForecastModule
-from .train_module import TrainingModule
+from flow_core.inference import InferenceModule
+from flow_train import TrainingModule
 from MyModel.pipelines import PostPipeline, PrePipeline
 
 
@@ -80,6 +80,7 @@ class SingleStateResidualTrainingModule(TrainingModule):
             level_variable_indices: Optional[Iterable[int]] = None,
             surface_variable_indices: Optional[Iterable[int]] = None,
             level_count: int = 13,
+            betas: tuple[float, float] = (0.9, 0.99),
             **kwargs: Any,
     ) -> None:
         super().__init__(
@@ -88,6 +89,7 @@ class SingleStateResidualTrainingModule(TrainingModule):
             post_pipeline=post_pipeline,
             **kwargs,
         )
+        self.betas = (float(betas[0]), float(betas[1]))
         self.state_key = state_key
         self.pipeline_key = (
             state_key if pipeline_key is None else pipeline_key
@@ -138,6 +140,13 @@ class SingleStateResidualTrainingModule(TrainingModule):
                 "lat_weights",
                 loaded_weights,
             )
+
+    def configure_optimizers(self) -> Dict[str, Any]:
+        r'''Use Flow's optimizer schedule with the configured AdamW betas.'''
+        config = super().configure_optimizers()
+        for group in config["optimizer"].param_groups:
+            group["betas"] = self.betas
+        return config
 
     def _weight_error(
             self,
@@ -294,7 +303,7 @@ class SingleStateResidualTrainingModule(TrainingModule):
         return losses
 
 
-class SingleStateResidualForecastModule(ForecastModule):
+class SingleStateResidualForecastModule(InferenceModule):
     r'''Forecast module for one autoregressive residual state.'''
 
     def __init__(

@@ -14,7 +14,7 @@ from typing import Any, Iterable, Optional
 import torch
 
 from .geoarches_det_base import GeoArchesDetBase
-from .train_module import TrainingModule
+from flow_train import TrainingModule
 from MyModel.pipelines import PostPipeline, PrePipeline
 
 

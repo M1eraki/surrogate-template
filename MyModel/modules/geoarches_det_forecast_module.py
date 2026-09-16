@@ -13,7 +13,7 @@ from typing import Iterable, Optional
 
 import torch
 
-from .forecast_module import ForecastModule
+from flow_core.inference import InferenceModule
 from .geoarches_det_base import GeoArchesDetBase
 from MyModel.pipelines import PostPipeline, PrePipeline
 
@@ -23,7 +23,7 @@ __all__ = ["GeoArchesDetForecastModule"]
 
 class GeoArchesDetForecastModule(
     GeoArchesDetBase,
-    ForecastModule,
+    InferenceModule,
 ):
     r'''Single-step forecast module for direct geoarches next-state prediction.'''
 

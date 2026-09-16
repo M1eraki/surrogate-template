@@ -23,7 +23,7 @@ from .same_arch_flow_utils import (
     load_same_arch_flow_stats,
     sample_uniform_time,
 )
-from .train_module import TrainingModule
+from flow_train import TrainingModule
 from MyModel.pipelines import PostPipeline, PrePipeline
 
 
@@ -69,8 +69,8 @@ class SameArchFlowTrainModule(TrainingModule):
             weight_decay=weight_decay,
             ema_rate=ema_rate,
             epsilon=epsilon,
-            betas=betas,
         )
+        self.betas = (float(betas[0]), float(betas[1]))
         self.save_hyperparameters(
             ignore=["network", "pre_pipeline", "post_pipeline"]
         )
