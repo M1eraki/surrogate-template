@@ -23,7 +23,7 @@ the bottleneck, not only the first.  The transformer and the
 dictionary are both frozen; only forward passes run.
 
 Everything else -- config resolution, init/lead-time grid, batching,
-zarr layout, write-out -- is the code path of ``scripts/forecast.py``,
+zarr layout, write-out -- is the code path of ``flow-forecast``,
 so the output store lines up element-for-element with an ordinary
 forecast from the same checkpoint.  That alignment is what lets the
 evaluation compare the two directly.
@@ -51,20 +51,21 @@ import lightning.fabric
 from omegaconf import DictConfig
 
 # Internal modules
-from MyModel.forecast.checkpoint import load_forecast_model
-from MyModel.forecast.environment import (
+from flow_core.inference.environment import (
     initialize_client,
     setup_environment,
 )
-from MyModel.forecast.restart import check_written_regions
-from MyModel.forecast.runner import initialize_io, run_forecast
+from flow_forecast.__main__ import _run_global_phase
+from flow_forecast.forecast.checkpoint import load_forecast_model
+from flow_forecast.forecast.restart import check_written_regions
+from flow_forecast.forecast.runner import initialize_io, run_forecast
+from MyModel.forecast_cli import _write_resolved_config
 from MyModel.forecast.training_config import resolve_forecast_config
 from MyModel.interpret import (
     SAESubstitution,
     load_normalisation,
     load_sae_checkpoint,
 )
-from scripts.forecast import _run_global_phase, _write_resolved_config
 
 
 main_logger = logging.getLogger(__name__)
@@ -288,8 +289,8 @@ def run_local_forecast_sae(
     r'''
     Per-worker forecast execution with the SAE substitution active.
 
-    Mirrors ``scripts.forecast.run_local_forecast`` and differs only in
-    entering the substitution around the forecast loop.
+    Mirrors ``flow_forecast.__main__.run_local_forecast`` and differs
+    only in entering the substitution around the forecast loop.
 
     Parameters
     ----------
@@ -323,6 +324,7 @@ def run_local_forecast_sae(
                 dp_world_size=fabric.world_size,
                 n_prefetch_init=cfg.dask.n_prefetch_init,
                 n_prefetch_forcing=cfg.dask.n_prefetch_forcing,
+                n_persist_flush=cfg.dask.n_persist_flush,
             )
         main_logger.info(
             "SAE substitution: %d forward calls intercepted, in-situ "

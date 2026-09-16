@@ -1,5 +1,7 @@
 """Integration contract for the Flow framework migration."""
 
+import inspect
+
 import torch
 from omegaconf import OmegaConf
 import pytest
@@ -200,3 +202,29 @@ def test_trusted_loader_only_relaxes_local_checkpoints(
     trusted_forecast_cli._trusted_torch_load(path, weights_only=True)
 
     assert received["weights_only"] is expected
+
+
+def test_sae_cache_uses_flow_inference_checkpoint_contract() -> None:
+    from scripts.cache_activations import _load_module
+
+    source = inspect.getsource(_load_module)
+    assert "flow_core.inference.checkpoint" in source
+    assert "cfg.inference_module" in source
+    assert "inference_module=module" in source
+    assert "forecast_module=module" not in source
+
+
+def test_sae_forecast_uses_flow_runtime() -> None:
+    from scripts import forecast_sae
+
+    assert forecast_sae.load_forecast_model.__module__.startswith(
+        "flow_forecast"
+    )
+    assert forecast_sae.initialize_client.__module__.startswith("flow_core")
+    assert forecast_sae.setup_environment.__module__.startswith("flow_core")
+    assert forecast_sae.check_written_regions.__module__.startswith(
+        "flow_forecast"
+    )
+    assert forecast_sae.run_forecast.__module__.startswith("flow_forecast")
+    source = inspect.getsource(forecast_sae.run_local_forecast_sae)
+    assert "n_persist_flush=cfg.dask.n_persist_flush" in source
