@@ -1,6 +1,7 @@
 """Integration contract for the Flow framework migration."""
 
 import torch
+from omegaconf import OmegaConf
 
 from flow_train.data import TrainDataset
 from flow_train import TrainingModule
@@ -101,3 +102,47 @@ def test_project_residual_training_preserves_configured_adamw_betas() -> None:
     assert {group["betas"] for group in optimizer.param_groups} == {
         (0.9, 0.999)
     }
+
+
+def test_forecast_namespace_forwards_to_flow() -> None:
+    from flow_forecast.forecast.checkpoint import load_forecast_model
+    from flow_forecast.forecast.forecast_model import ForecastModel
+    from MyModel.forecast.checkpoint import (
+        load_forecast_model as compatibility_loader,
+    )
+    from MyModel.forecast.forecast_model import (
+        ForecastModel as CompatibilityForecastModel,
+    )
+    from MyModel.forecast.training_config import resolve_forecast_config
+
+    assert compatibility_loader is load_forecast_model
+    assert CompatibilityForecastModel is ForecastModel
+    assert callable(resolve_forecast_config)
+
+
+def test_resolver_links_new_and_legacy_inference_keys() -> None:
+    from MyModel.forecast.training_config import resolve_forecast_config
+
+    cfg = OmegaConf.create(
+        {
+            "data": {"state_variables": ["truth"]},
+            "network": {"_target_": "torch.nn.Identity"},
+            "pre_pipeline": {"_target_": "torch.nn.Identity"},
+            "post_pipeline": {"_target_": "torch.nn.Identity"},
+            "inference_module": {
+                "_target_": "MyModel.modules.SameArchForecastModule",
+                "state_key": "truth",
+            },
+            "forecast_module": {"pipeline_key": "state"},
+        }
+    )
+
+    resolved = resolve_forecast_config(cfg)
+
+    for key in ("inference_module", "forecast_module"):
+        assert resolved[key]._target_.endswith("SameArchForecastModule")
+        assert resolved[key].state_key == "truth"
+        assert resolved[key].pipeline_key == "state"
+        assert resolved[key].network == resolved.network
+        assert resolved[key].pre_pipeline == resolved.pre_pipeline
+        assert resolved[key].post_pipeline == resolved.post_pipeline

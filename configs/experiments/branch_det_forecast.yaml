@@ -1,6 +1,6 @@
 # @package _global_
 defaults:
-  - override /forecast_module: same_arch_det
+  - override /inference_module: same_arch_det
   - _self_
 
 exp_name: branch_det_forecast

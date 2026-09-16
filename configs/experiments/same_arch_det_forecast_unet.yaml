@@ -4,7 +4,7 @@ defaults:
   - override /pre_pipeline: same_arch_det
   - override /post_pipeline: same_arch_det
   - override /network: same_arch_det_transformer_unet
-  - override /forecast_module: same_arch_det
+  - override /inference_module: same_arch_det
   - _self_
 
 exp_name: same_arch_det_forecast_unet

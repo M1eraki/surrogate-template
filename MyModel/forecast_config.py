@@ -49,6 +49,39 @@ def _clone_node(node):
     return deepcopy(node)
 
 
+def _get_inference_config(cfg: DictConfig):
+    r'''Return the canonical or historical inference-module node.'''
+    inference_cfg = cfg.get("inference_module")
+    forecast_cfg = cfg.get("forecast_module")
+    if (
+        inference_cfg is not None
+        and (
+            inference_cfg.get("_target_") not in (None, "")
+            or forecast_cfg is None
+        )
+    ):
+        return inference_cfg
+    return forecast_cfg
+
+
+def _synchronize_inference_aliases(cfg: DictConfig) -> None:
+    r'''Merge both public keys and write equivalent detached config nodes.'''
+    inference_cfg = cfg.get("inference_module")
+    forecast_cfg = cfg.get("forecast_module")
+    if inference_cfg is None and forecast_cfg is None:
+        merged = OmegaConf.create({})
+    elif inference_cfg is None:
+        merged = _clone_node(forecast_cfg)
+    elif forecast_cfg is None:
+        merged = _clone_node(inference_cfg)
+    else:
+        # Historical ``forecast_module.*`` CLI overrides take precedence so
+        # saved launch commands remain effective after the key rename.
+        merged = OmegaConf.merge(inference_cfg, forecast_cfg)
+    cfg.inference_module = _clone_node(merged)
+    cfg.forecast_module = _clone_node(merged)
+
+
 def _find_training_config_path(
         path_like: str | Path,
 ) -> Optional[Path]:
@@ -115,6 +148,8 @@ def _infer_forecast_target(
 def _build_forecast_module_from_training_cfg(
         training_cfg: DictConfig,
 ) -> DictConfig:
+    if training_cfg.get("inference_module") is not None:
+        return _clone_node(training_cfg.inference_module)
     if training_cfg.get("forecast_module") is not None:
         return _clone_node(training_cfg.forecast_module)
 
@@ -177,10 +212,10 @@ def _missing_sections(
 def _forecast_target_missing(
         cfg: DictConfig,
 ) -> bool:
-    forecast_module_cfg = cfg.get("forecast_module")
-    if forecast_module_cfg is None:
+    inference_module_cfg = _get_inference_config(cfg)
+    if inference_module_cfg is None:
         return True
-    return forecast_module_cfg.get("_target_") in (None, "")
+    return inference_module_cfg.get("_target_") in (None, "")
 
 
 def _default_forecast_ckpt_path(
@@ -210,15 +245,19 @@ def _should_replace_ckpt_path(
 def _ensure_forecast_module_links(
         cfg: DictConfig,
 ) -> None:
-    if cfg.get("forecast_module") is None:
-        cfg.forecast_module = OmegaConf.create({})
-    cfg.forecast_module.network = _clone_node(cfg.network)
-    cfg.forecast_module.pre_pipeline = _clone_node(
+    inference_cfg = _get_inference_config(cfg)
+    if inference_cfg is None:
+        inference_cfg = OmegaConf.create({})
+    inference_cfg = _clone_node(inference_cfg)
+    inference_cfg.network = _clone_node(cfg.network)
+    inference_cfg.pre_pipeline = _clone_node(
         cfg.pre_pipeline
     )
-    cfg.forecast_module.post_pipeline = _clone_node(
+    inference_cfg.post_pipeline = _clone_node(
         cfg.post_pipeline
     )
+    cfg.inference_module = _clone_node(inference_cfg)
+    cfg.forecast_module = _clone_node(inference_cfg)
 
 
 def _replace_forecast_sections_from_training_cfg(
@@ -273,6 +312,8 @@ def _should_replace_ckpt_from_training_run(
 def resolve_forecast_config(
         cfg: DictConfig,
 ) -> DictConfig:
+    with open_dict(cfg):
+        _synchronize_inference_aliases(cfg)
     missing_sections = _missing_sections(cfg)
     missing_target = _forecast_target_missing(cfg)
     explicit_training_run_dir = (
@@ -285,6 +326,8 @@ def resolve_forecast_config(
     )
 
     if not needs_training_config:
+        with open_dict(cfg):
+            _ensure_forecast_module_links(cfg)
         return cfg
 
     training_config_path = _resolve_training_config_path(cfg)

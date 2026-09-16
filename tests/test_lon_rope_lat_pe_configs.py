@@ -128,7 +128,7 @@ def test_deterministic_forecast_experiment_defaults() -> None:
     assert config.exp_name == "det_forecast_lonrope_fp32"
     assert config.training_run_dir == "data/models/det_lonrope"
     assert config.load_ema is True
-    assert config.forecast_module._target_ == (
+    assert config.inference_module._target_ == (
         "MyModel.modules.SameArchForecastModule"
     )
     assert config.ensemble_size == 1
@@ -148,7 +148,7 @@ def test_circular_forecast_experiment_defaults() -> None:
         "data/models/det_lon_circular_001"
     )
     assert config.load_ema is True
-    assert config.forecast_module._target_ == (
+    assert config.inference_module._target_ == (
         "MyModel.modules.SameArchForecastModule"
     )
     assert config.ensemble_size == 1
