@@ -1,7 +1,10 @@
 """Integration contract for the Flow framework migration."""
 
 import inspect
+from pathlib import Path
+import shlex
 from types import SimpleNamespace
+import tomllib
 
 import torch
 from omegaconf import OmegaConf
@@ -334,3 +337,48 @@ def test_flow_test_runs_each_suite_in_an_isolated_pytest_process(
     assert ["--cov=MyModel", "--cov=flow_core", "--cov=flow_train"] == [
         call[4] for call in calls
     ]
+
+
+def test_default_pytest_excludes_only_local_evaluation_tests() -> None:
+    root = Path(__file__).resolve().parents[1]
+    with (root / "pyproject.toml").open("rb") as stream:
+        config = tomllib.load(stream)
+    addopts = config["tool"]["pytest"]["ini_options"]["addopts"]
+    if isinstance(addopts, str):
+        addopts = shlex.split(addopts)
+    ignored = {
+        option.removeprefix("--ignore=")
+        for option in addopts
+        if option.startswith("--ignore=")
+    }
+    expected = {
+        "tests/test_build_laf_lime_perturbations.py",
+        "tests/test_build_laf_perturbations_for_blocking_events.py",
+        "tests/test_det_crps_ens4_ensemble_metrics_config.py",
+        "tests/test_det_crps_forecast_evaluation_config.py",
+        "tests/test_estimate_importance_flow003.py",
+        "tests/test_group_shap_flow_ensemble_binx.py",
+        "tests/test_group_shap_flow_ensemble_binx_uncertainty.py",
+        "tests/test_identify_ural_blocking_binx.py",
+        "tests/test_lime_variable_grouping.py",
+        "tests/test_lime_z500_fullfield_common.py",
+        "tests/test_lime_z500_fullfield_fit.py",
+        "tests/test_lime_z500_fullfield_forecasts.py",
+        "tests/test_lime_z500_fullfield_viz.py",
+        "tests/test_lon_rope_forecast_evaluation_config.py",
+        "tests/test_plot_continuous_mask_lime_binx_events_summary.py",
+        "tests/test_plot_flow_forecast_003_ens10_ensemble_metrics.py",
+        "tests/test_plot_group_shap_flow_ensemble_binx.py",
+        "tests/test_plot_group_shap_flow_ensemble_binx_all_2020.py",
+        "tests/test_plot_importance_flow003.py",
+        "tests/test_plot_lime_official_binx_events_summary.py",
+        "tests/test_plot_lime_official_binx_fit_scatter.py",
+        "tests/test_plot_lime_official_binx_single_event.py",
+        "tests/test_plot_ural_blocking_event_binx_forecasts.py",
+        "tests/test_run_continuous_mask_lime_binx_single_member.py",
+        "tests/test_run_group_shap_flow_ensemble_binx_all_2020.py",
+        "tests/test_run_group_shap_flow_ensemble_binx_uncertainty.py",
+        "tests/test_run_lime_official_binx_single_event.py",
+    }
+
+    assert ignored == expected

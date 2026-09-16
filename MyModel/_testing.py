@@ -132,9 +132,8 @@ def main() -> int:
     Run the Flow-ESM test suites in isolated pytest processes.
 
     Discovers the project and pulled-submodule test directories, then
-    runs a single ``pytest`` invocation across all of them with combined
-    coverage. Execution continues through failures; the returned exit
-    code is non-zero if any test fails.
+    runs one ``pytest`` invocation per suite. Execution continues through
+    failures; the returned exit code is non-zero if any suite fails.
 
     Returns
     -------
