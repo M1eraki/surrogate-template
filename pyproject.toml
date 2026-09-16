@@ -1,3 +1,24 @@
+[build-system]
+requires = ["setuptools"]
+build-backend = "setuptools.build_meta"
+
+[project]
+name = "MyModel"
+version = "0.1"
+description = "Surrogate modelling with PyTorch made easy."
+readme = "readme.md"
+requires-python = ">=3.9"
+authors = [{ name = "Anonymous", email = "anonymous@example.com" }]
+license = { text = "MIT" }
+dependencies = []
+
+[project.scripts]
+# Run the full test suite: this project plus every pulled flow-* submodule.
+flow-test = "MyModel._testing:main"
+
+[tool.setuptools.packages.find]
+include = ["MyModel"]
+
 [tool.pytest.ini_options]
 testpaths = ["tests"]
 addopts = "--cov=MyModel --cov-report=term-missing --cov-fail-under=100"
