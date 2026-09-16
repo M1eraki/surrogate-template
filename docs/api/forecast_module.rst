@@ -18,7 +18,7 @@ base class for single-step forecast models.  It stores a network and
 two transformation pipelines, and declares :py:meth:`forward` as the
 only contract that subclasses must satisfy.  All prediction-loop,
 autoregressive-rollout, and zarr I/O logic lives **outside** this
-class (see :doc:`/guides/forecasting` and ``scripts/forecast.py``).
+class (see :doc:`/guides/forecasting` and ``mymodel-forecast``).
 
 Subclasses
 ----------

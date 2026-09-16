@@ -1,26 +1,24 @@
-# CoolSurrogateProject
+# MyModel
 
-Surrogate modelling with PyTorch made easy.
+Weather surrogate models built on the
+[Flow framework](https://github.com/flow-esm/flow-framework).
 
 ## Folder Structure
 
 ```
-MyModel/
-├── .claude/                    # Claude agents and skills
+MyModel-flow-framework/
 ├── configs/                    # Hydra configuration files
 ├── data/                       # Data directory
-├── scripts/                    # Entry point scripts
-├── MyModel/ # Source code
-│   ├── data/                  # Data loading modules
-│   ├── modules/               # Model modules
-│   ├── networks/              # Neural network architectures
-│   └── pipelines/             # Processing pipelines
-├── tests/                      # Test suite
-├── setup.py                    # Package setup
-├── requirements.txt            # Python dependencies
-├── environment.yml             # Conda environment
-├── CLAUDE.md                   # Instructions for Claude Code
-└── readme.md                   # This file
+├── flow-core/                  # Pinned Flow core submodule
+├── flow-train/                 # Pinned Flow training submodule
+├── flow-forecast/              # Pinned Flow forecast submodule
+├── scripts/                    # Project and cluster launchers
+├── MyModel/                    # Project adapters and model code
+│   ├── modules/                # Flow-backed project modules
+│   ├── networks/               # Project network architectures
+│   ├── pipelines/              # Compatibility and custom processors
+│   └── interpret/              # SAE and interpretability code
+└── tests/                      # Project-specific tests
 ```
 
 ## Installation
@@ -35,33 +33,58 @@ MyModel/
 
 1. **Clone the repository**:
 ```bash
-git clone <your-repo-url>
-cd CoolSurrogateProject
+git clone --recurse-submodules <your-repo-url>
+cd MyModel-flow-framework
 ```
 
 2. **Create conda environment**:
 ```bash
-conda env create -f environment.yaml
+conda env create -f environment.yml
 conda activate MyModel
 ```
 
 3. **Install dependencies**:
 
-The template uses Hydra for configuration, PyTorch Lightning for training, and
-Zarr for data storage. Install required packages:
+Initialize submodules when using an existing clone, then install the Flow
+packages and this project in editable mode:
 
 ```bash
-uv pip install -r requirements.txt
+git submodule update --init --recursive
+pip install -r requirements.txt
 pip install -e .
 ```
 
+To update framework pins deliberately, use `git submodule update --remote`
+and commit the resulting gitlink changes after validation.
+
 4. **Verify installation**:
 
-To verify the installation, run the test suite. All tests should pass and the
-test coverage should almost 100% (if no CUDA available, some tests are skipped).
+Run the project suite together with all pinned Flow submodule suites:
+
 ```bash
-python -m pytest -q
+flow-test
 ```
+
+Training and forecast entry points are:
+
+```bash
+flow-train experiments=same_arch_det_train
+mymodel-forecast experiments=same_arch_det_forecast
+```
+
+`mymodel-forecast-trusted` is retained for locally generated legacy
+checkpoints that require `torch.load(weights_only=False)`. The normal
+`mymodel-forecast` command keeps Flow's safer checkpoint loading behavior.
+
+Historical imports under `MyModel.data`, `MyModel.pipelines`,
+`MyModel.modules.train_module`, `MyModel.modules.forecast_module`, and selected
+`MyModel.forecast` modules are compatibility exports. New generic framework
+code should import from `flow_core`, `flow_train`, or `flow_forecast` directly.
+
+The repository-local `evaluation` tree is intentionally not part of the
+framework migration. It may be an external symlink and remains the source for
+the 27 local evaluation tests. Those tests require the local evaluation code
+and scientific data products; the migration must not delete that directory.
 
 ## Citation
 
@@ -96,6 +119,7 @@ Anonymous - anonymous@example.com
 ## Acknowledgments
 
 Built with:
+- [Flow framework](https://github.com/flow-esm/flow-framework)
 - [Xarray](https://docs.xarray.dev/)
 - [PyTorch](https://pytorch.org/)
 - [PyTorch Lightning](https://lightning.ai/)
@@ -103,6 +127,7 @@ Built with:
 - [Weights & Biases](https://wandb.ai/)
 
 ---
-This project has been created with a
-[Cookiecutter](https://cookiecutter.readthedocs.io/) template from
-[Surrogate-template](https://github.com/cerea-daml/surrogate-template/).
+This project was originally created from the legacy
+[surrogate-template](https://github.com/flow-esm/surrogate-template) and has
+been migrated to the Flow framework while preserving project-specific model,
+SAE, interpretability, and evaluation workflows.

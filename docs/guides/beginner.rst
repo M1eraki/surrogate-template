@@ -30,7 +30,7 @@ The example demonstrates:
 - building a compact Vision Transformer-style architecture adapted for
   regular latitude-longitude grids,
 - training with cosine-latitude area-weighted MSE loss, and
-- running autoregressive forecasts with the shared ``scripts/forecast.py``
+- running autoregressive forecasts with the shared ``mymodel-forecast``
   entry point.
 
 Data Preparation
@@ -387,7 +387,7 @@ a single deterministic step:
    # states: (B, T, C, H, W)
    states = torch.randn(2, 1, 7, 32, 64)
 
-   # module is loaded from a checkpoint via Hydra + scripts/forecast.py
+   # module is loaded from a checkpoint via Hydra + mymodel-forecast
    # or constructed manually for testing:
    module = DeterministicForecast(network, pre_pipeline, post_pipeline)
    next_state = module(states)  # (2, 7, 32, 64)
@@ -396,13 +396,13 @@ Using the forecast script
 ~~~~~~~~~~~~~~~~~~~~~~~~~
 
 For autoregressive multi-step rollouts and zarr output, wire the module
-through ``scripts/forecast.py`` using the
+through ``mymodel-forecast`` using the
 ``examples/beginner/configs/module/forecast_module.yaml`` config group:
 
 .. code-block:: bash
 
-   python scripts/forecast.py \
-       "module@forecast_module=forecast_module" \
+   mymodel-forecast \
+       "module@inference_module=forecast_module" \
        data=wb2_64x32 \
        "pipeline@pre_pipeline=wb2_pre" \
        "pipeline@post_pipeline=wb2_post" \
