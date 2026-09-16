@@ -234,3 +234,85 @@ def test_render_has_twenty_map_axes_and_no_colorbar(monkeypatch) -> None:
         (1.0, 0.0, 0.0)
     )
     plt.close(figure)
+
+
+def _write_tiny_atlas(path: Path, n_features: int = 20) -> None:
+    r'''Write a valid 2-by-2 atlas for integration tests.'''
+    geo_mean = np.arange(
+        1,
+        n_features * 4 + 1,
+        dtype=np.float32,
+    ).reshape(n_features, 2, 2)
+    np.savez(
+        path,
+        geo_mean=geo_mean,
+        token_lon=np.array([0.0, 0.0, 180.0, 180.0]),
+        token_lat=np.array([-45.0, 45.0, -45.0, 45.0]),
+        n_snapshots=np.int64(3),
+    )
+
+
+def test_spatial_maps_task_writes_only_png(
+        tmp_path: Path,
+        monkeypatch,
+) -> None:
+    r'''A valid atlas produces the single configured PNG.'''
+    from cartopy.mpl.geoaxes import GeoAxes
+    from omegaconf import OmegaConf
+    from scripts.plot_sae_spatial_maps import spatial_maps_task
+
+    monkeypatch.setattr(
+        GeoAxes,
+        "coastlines",
+        lambda self, *args, **kwargs: self,
+    )
+    atlas_path = tmp_path / "atlas.npz"
+    _write_tiny_atlas(atlas_path)
+    cfg = OmegaConf.create(
+        {
+            "atlas_path": str(atlas_path),
+            "out_dir": str(tmp_path / "output"),
+            "output_name": "maps.png",
+            "top_n": 20,
+            "panel_rows": 5,
+            "panel_columns": 4,
+            "colormap": "viridis",
+            "zero_color": "#ffffff",
+            "central_longitude": 180.0,
+            "coastline_resolution": "110m",
+            "coastline_linewidth": 0.35,
+            "gridline_linewidth": 0.20,
+            "figure_width_mm": 80.0,
+            "figure_height_mm": 100.0,
+            "figure_dpi": 30,
+            "overwrite": False,
+            "logging_level": "INFO",
+        }
+    )
+
+    output = spatial_maps_task(cfg)
+
+    assert output == tmp_path / "output" / "maps.png"
+    assert output.is_file()
+    assert sorted(
+        path.suffix for path in output.parent.iterdir()
+    ) == [".png"]
+
+
+def test_existing_png_requires_explicit_overwrite(tmp_path: Path) -> None:
+    r'''A completed figure cannot be replaced accidentally.'''
+    from scripts.plot_sae_spatial_maps import _output_path
+
+    output = tmp_path / "maps.png"
+    output.touch()
+
+    with pytest.raises(FileExistsError, match="overwrite=true"):
+        _output_path(tmp_path, "maps.png", overwrite=False)
+
+
+def test_output_rejects_non_png_extension(tmp_path: Path) -> None:
+    r'''The workflow cannot emit an unapproved figure format.'''
+    from scripts.plot_sae_spatial_maps import _output_path
+
+    with pytest.raises(ValueError, match="PNG"):
+        _output_path(tmp_path, "maps.pdf", overwrite=False)

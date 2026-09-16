@@ -9,14 +9,17 @@ r'''Plot time-mean maps of SAE features with largest total activation.'''
 
 # System modules
 import logging
+from pathlib import Path
 from typing import Sequence
 
 # External modules
 import cartopy.crs as ccrs
 from cartopy.util import add_cyclic_point
+import hydra
 import matplotlib as mpl
 import matplotlib.pyplot as plt
 import numpy as np
+from omegaconf import DictConfig
 
 # Internal modules
 
@@ -322,3 +325,139 @@ def _render_feature_maps(
         hspace=0.11,
     )
     return figure
+
+
+def _output_path(
+        out_dir: Path,
+        output_name: str,
+        overwrite: bool,
+) -> Path:
+    r'''Validate the sole PNG output and protect completed figures.'''
+    output = Path(out_dir) / output_name
+    if output.suffix.lower() != ".png":
+        raise ValueError("The spatial-map output must be PNG.")
+    if output.exists() and not overwrite:
+        raise FileExistsError(
+            f"{output} exists; set overwrite=true to replace it."
+        )
+    return output
+
+
+def spatial_maps_task(cfg: DictConfig) -> Path:
+    r'''Load an atlas, rank its features, and write one PNG map grid.
+
+    Parameters
+    ----------
+    cfg : omegaconf.DictConfig
+        Input paths, selection, layout, styling, and output controls.
+
+    Returns
+    -------
+    pathlib.Path
+        Path to the completed PNG.
+
+    Raises
+    ------
+    FileNotFoundError
+        If the configured atlas is missing.
+    ValueError
+        If atlas contents or the figure configuration are invalid.
+    FileExistsError
+        If the PNG exists and overwriting is disabled.
+    '''
+    logging.basicConfig(
+        level=getattr(logging, str(cfg.logging_level).upper()),
+        format=(
+            "%(asctime)s | %(levelname)s | %(name)s | %(message)s"
+        ),
+    )
+    atlas_path = Path(cfg.atlas_path)
+    if not atlas_path.is_file():
+        raise FileNotFoundError(f"Atlas not found: {atlas_path}")
+    output = _output_path(
+        Path(cfg.out_dir),
+        str(cfg.output_name),
+        bool(cfg.overwrite),
+    )
+    with np.load(atlas_path) as atlas:
+        required = {
+            "geo_mean",
+            "token_lon",
+            "token_lat",
+            "n_snapshots",
+        }
+        missing = required.difference(atlas.files)
+        if missing:
+            raise ValueError(
+                f"Atlas is missing keys: {sorted(missing)}"
+            )
+        geo_mean = np.asarray(atlas["geo_mean"])
+        token_lon = np.asarray(atlas["token_lon"])
+        token_lat = np.asarray(atlas["token_lat"])
+        n_snapshots = int(
+            np.asarray(atlas["n_snapshots"]).item()
+        )
+
+    scores = _total_activation_scores(geo_mean, n_snapshots)
+    feature_ids = _top_feature_indices(scores, int(cfg.top_n))
+    longitude, latitude = _grid_coordinates(
+        token_lon,
+        token_lat,
+        geo_mean.shape[1:],
+    )
+    if (
+            int(cfg.panel_rows) * int(cfg.panel_columns)
+            != int(cfg.top_n)
+    ):
+        raise ValueError(
+            "Panel rows times columns must equal top_n."
+        )
+    for feature_id in feature_ids:
+        _panel_style(
+            _panel_field(geo_mean[feature_id]),
+            str(cfg.colormap),
+            str(cfg.zero_color),
+        )
+
+    figure = _render_feature_maps(
+        geo_mean=geo_mean,
+        feature_ids=feature_ids,
+        scores=scores,
+        longitude=longitude,
+        latitude=latitude,
+        panel_rows=int(cfg.panel_rows),
+        panel_columns=int(cfg.panel_columns),
+        colormap=str(cfg.colormap),
+        zero_color=str(cfg.zero_color),
+        central_longitude=float(cfg.central_longitude),
+        coastline_resolution=str(cfg.coastline_resolution),
+        coastline_linewidth=float(cfg.coastline_linewidth),
+        gridline_linewidth=float(cfg.gridline_linewidth),
+        figure_width_mm=float(cfg.figure_width_mm),
+        figure_height_mm=float(cfg.figure_height_mm),
+    )
+    output.parent.mkdir(parents=True, exist_ok=True)
+    try:
+        figure.savefig(
+            output,
+            dpi=int(cfg.figure_dpi),
+            facecolor="white",
+        )
+    finally:
+        plt.close(figure)
+    main_logger.info("Wrote %s", output)
+    return output
+
+
+@hydra.main(
+    version_base=None,
+    config_path="../configs/",
+    config_name="sae_spatial_maps",
+)
+def main_spatial_maps(cfg: DictConfig) -> None:
+    r'''Hydra entry point for SAE top-feature spatial maps.'''
+    spatial_maps_task(cfg)
+
+
+if __name__ == "__main__":
+    main_spatial_maps()
