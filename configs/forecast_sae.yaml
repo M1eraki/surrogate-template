@@ -1,0 +1,38 @@
+# Forecast with a sparse autoencoder spliced into the transformer.
+#
+# Extends forecast.yaml unchanged and adds only the `sae` section, so
+# the data, network, init/lead-time grid and store layout follow
+# exactly the same resolution path as an ordinary forecast. Submit
+# through scripts/run_forecast_sae_tmux.sh, which pins the settings of
+# det_forecast_001 so the two output stores line up.
+
+defaults:
+  - forecast
+  - _self_
+
+sae:
+  # Block whose output h^(l) is replaced by D(E(h^(l))). Must match
+  # the layer the activation cache was built on; this is checked
+  # against the cache metadata at start-up.
+  layer_index: 7
+  cache_dir: data/sae/layer${sae.layer_index}
+  dict_name: dict_m4096_k32
+  sae_path: ${sae.cache_dir}/${sae.dict_name}/sae.pt
+  # The training split's metadata defines the normalised space the
+  # dictionary was fitted in; the validation metadata reuses it.
+  meta_path: ${sae.cache_dir}/train_meta.npz
+  # reconstruct: substitute the reconstruction on every forward call.
+  # observe:     reconstruct and record the error, but feed the
+  #              original activations forward; the forecast equals
+  #              the original model's.
+  # matched_noise: feed forward h + eps, where eps has a random
+  #              direction and exactly the reconstruction error's
+  #              norm for each token. Separates harm caused by the
+  #              size of the error from harm caused by its direction.
+  # identity:    install the hook but pass activations through; a
+  #              short run must reproduce the original forecast.
+  # Every non-identity run writes sae_insitu_by_step.csv beside the
+  # forecast store.
+  mode: reconstruct
+  # Seed of the matched-noise generator.
+  noise_seed: 0

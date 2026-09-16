@@ -1,0 +1,535 @@
+#!/bin/env python
+# -*- coding: utf-8 -*-
+#
+# @author: Anonymous, anonymous@example.com
+#
+#    Copyright (C) 2026  Anonymous
+
+r'''Substitute a transformer block's output by its SAE reconstruction.
+
+Offline explained variance measures how well a dictionary reproduces
+cached activations; it says nothing about whether the rest of the
+network still works when fed the reconstruction.  This module closes
+that gap by splicing the autoencoder into the live forward pass:
+
+.. math::
+
+    \hat{h}^{(l)} = D_{\mathrm{SAE}}\big(E_{\mathrm{SAE}}(h^{(l)})\big)
+
+replaces :math:`h^{(l)}` before the later blocks consume it.
+
+The substitution is a forward hook on ``blocks[layer_index]``, so it
+fires on *every* forward call.  In an autoregressive rollout each step
+calls the network once, hence each step passes through the bottleneck
+-- not only the first -- without any change to the forecast loop.
+
+The autoencoder works in the normalised space the activation cache was
+written in, so the hook maps activations in and out of that space with
+the centring vector and scale stored in the cache metadata.  The
+dictionary checkpoint does not carry these constants: the cache was
+already normalised when the dictionary was trained.
+
+Four modes separate four questions:
+
+* ``reconstruct`` feeds the reconstruction forward -- what the model
+  does when its layer is replaced;
+* ``observe`` reconstructs and records, but feeds the original
+  activations forward -- how well the dictionary describes the states
+  the *unmodified* model visits during its own rollout;
+* ``matched_noise`` feeds forward the original activations plus a
+  random perturbation whose norm equals the reconstruction error, token
+  by token -- whether the model degrades because of *what* the
+  dictionary gets wrong or merely because of *how much*;
+* ``identity`` does nothing but count calls -- the plumbing check.
+
+The in-situ reconstruction error is recorded in total and, when the
+number of forward calls per forecast is given, per autoregressive
+step.  Comparing ``observe`` with ``reconstruct`` step by step tells
+drift that the model produces on its own from drift that the
+substitution feeds back into itself.
+'''
+
+# System modules
+import logging
+from typing import Optional, Tuple
+
+# External modules
+import numpy as np
+import torch
+
+# Internal modules
+from .hooks import resolve_transformer_blocks
+from .sae import TopKSAE
+
+
+main_logger = logging.getLogger(__name__)
+
+
+__all__ = [
+    "SAESubstitution",
+    "load_normalisation",
+    "load_sae_checkpoint",
+]
+
+
+_MODES = ("reconstruct", "observe", "matched_noise", "identity")
+
+
+def load_sae_checkpoint(
+        path: str,
+        map_location: str = "cpu",
+) -> TopKSAE:
+    r'''
+    Rebuild a trained autoencoder from a ``sae.pt`` checkpoint.
+
+    Parameters
+    ----------
+    path : str
+        Checkpoint written by ``scripts/train_sae.py``.
+    map_location : str, optional, default = "cpu"
+        Device the tensors are loaded onto.
+
+    Returns
+    -------
+    TopKSAE
+        Autoencoder in eval mode with gradients disabled.
+
+    Raises
+    ------
+    KeyError
+        If the checkpoint lacks a required field.
+
+    Examples
+    --------
+    >>> sae = load_sae_checkpoint("data/sae/layer7/dict/sae.pt")
+    ... # doctest: +SKIP
+    '''
+    payload = torch.load(
+        path, map_location=map_location, weights_only=False
+    )
+    required = ("state_dict", "n_input", "n_dict", "k")
+    missing = [key for key in required if key not in payload]
+    if missing:
+        raise KeyError(
+            f"Checkpoint {path} is missing fields {missing}."
+        )
+    sae = TopKSAE(
+        n_input=int(payload["n_input"]),
+        n_dict=int(payload["n_dict"]),
+        k=int(payload["k"]),
+        k_aux=int(payload.get("k_aux", 1)),
+        aux_alpha=float(payload.get("aux_alpha", 0.03125)),
+    )
+    sae.load_state_dict(payload["state_dict"])
+    sae.eval()
+    sae.requires_grad_(False)
+    return sae
+
+
+def load_normalisation(
+        meta_path: str,
+) -> Tuple[torch.Tensor, float, dict]:
+    r'''
+    Read the activation normalisation stored beside a cache.
+
+    Parameters
+    ----------
+    meta_path : str
+        ``*_meta.npz`` written by ``scripts/cache_activations.py``.
+        The training split's metadata is the one that defines the
+        normalised space.
+
+    Returns
+    -------
+    Tuple[torch.Tensor, float, dict]
+        Centring vector, scale, and the remaining scalar metadata
+        (``layer_index``, ``ckpt_path``, ``load_ema`` when present)
+        for consistency checks.
+
+    Raises
+    ------
+    KeyError
+        If ``mean`` or ``scale`` is missing.
+
+    Examples
+    --------
+    >>> mean, scale, info = load_normalisation(
+    ...     "data/sae/layer7/train_meta.npz"
+    ... )  # doctest: +SKIP
+    '''
+    metadata = np.load(meta_path, allow_pickle=False)
+    for key in ("mean", "scale"):
+        if key not in metadata.files:
+            raise KeyError(
+                f"{meta_path} has no '{key}'; it is not an activation "
+                "cache metadata file."
+            )
+    mean = torch.as_tensor(metadata["mean"], dtype=torch.float32)
+    scale = float(metadata["scale"])
+    info = {}
+    for key in ("layer_index", "ckpt_path", "load_ema", "split"):
+        if key in metadata.files:
+            value = metadata[key]
+            info[key] = value.item() if value.ndim == 0 else value
+    return mean, scale, info
+
+
+class SAESubstitution:
+    r'''
+    Replace, or shadow, one block's output by its reconstruction.
+
+    Used as a context manager: entering registers the hook, leaving
+    removes it, so the network is untouched outside the ``with``
+    block, including when the forward pass raises.
+
+    Parameters
+    ----------
+    network : torch.nn.Module
+        Network, or wrapper around one, holding transformer blocks.
+    sae : TopKSAE
+        Trained dictionary, already on the network's device.
+    mean : torch.Tensor
+        Centring vector of the normalised activation space, shaped
+        ``(n_input,)``.
+    scale : float
+        Scale of the normalised activation space.
+    layer_index : int, optional, default = 7
+        Block whose output is replaced or shadowed.
+    mode : str, optional, default = "reconstruct"
+        ``"reconstruct"`` substitutes the reconstruction.
+        ``"observe"`` records the reconstruction error but passes the
+        original output on.  ``"matched_noise"`` passes on the
+        original output plus random noise with the reconstruction
+        error's per-token norm.  ``"identity"`` passes the output on
+        without reconstructing; a run in this mode must reproduce the
+        original forecast exactly.
+    steps_per_forecast : int, optional, default = None
+        Forward calls per forecast.  When given, call ``i`` is
+        attributed to autoregressive step ``i % steps_per_forecast``,
+        which holds because each batch of initial states is rolled
+        out to the full lead time before the next one starts.  When
+        omitted, only totals are recorded.
+
+    Attributes
+    ----------
+    layer_index : int
+        Index of the substituted block.
+    block : torch.nn.Module
+        The substituted block.
+    mode : str
+        Active substitution mode.
+    n_calls : int
+        Number of forward calls intercepted so far.
+    steps_per_forecast : int or None
+        Forward calls per forecast, if step statistics are recorded.
+
+    Raises
+    ------
+    ValueError
+        If ``mode`` is unknown, ``scale`` is not positive, ``mean``
+        does not match the dictionary width, or ``steps_per_forecast``
+        is not positive.
+    IndexError
+        If ``layer_index`` is out of range.
+
+    Notes
+    -----
+    ``noise_seed`` seeds the matched-noise generator, so a
+    matched-noise run is reproducible for a given batching.
+
+    Examples
+    --------
+    >>> with SAESubstitution(net, sae, mean, scale, 7):
+    ...     prediction = net(inputs)  # doctest: +SKIP
+    '''
+
+    def __init__(
+            self,
+            network: torch.nn.Module,
+            sae: TopKSAE,
+            mean: torch.Tensor,
+            scale: float,
+            layer_index: int = 7,
+            mode: str = "reconstruct",
+            steps_per_forecast: Optional[int] = None,
+            noise_seed: int = 0,
+    ) -> None:
+        self._validate_arguments(
+            sae, mean, scale, mode, steps_per_forecast,
+        )
+        blocks = resolve_transformer_blocks(network)
+        n_blocks = len(blocks)
+        if not -n_blocks <= int(layer_index) < n_blocks:
+            raise IndexError(
+                f"layer_index={layer_index} is out of range for a "
+                f"network with {n_blocks} blocks."
+            )
+        self.layer_index = int(layer_index)
+        self.block = blocks[self.layer_index]
+        self.sae = sae
+        self.mean = torch.as_tensor(mean, dtype=torch.float32)
+        self.scale = float(scale)
+        self.mode = mode
+        self.n_calls = 0
+        self.steps_per_forecast = (
+            None if steps_per_forecast is None
+            else int(steps_per_forecast)
+        )
+        n_slots = self.steps_per_forecast or 1
+        self._residual = np.zeros(n_slots, dtype=np.float64)
+        self._signal = np.zeros(n_slots, dtype=np.float64)
+        self._vectors = np.zeros(n_slots, dtype=np.int64)
+        self._current_slot = 0
+        self.noise_seed = int(noise_seed)
+        self._generator: Optional[torch.Generator] = None
+        self._handle: Optional[
+            torch.utils.hooks.RemovableHandle
+        ] = None
+
+    @staticmethod
+    def _validate_arguments(
+            sae: TopKSAE,
+            mean: torch.Tensor,
+            scale: float,
+            mode: str,
+            steps_per_forecast: Optional[int],
+    ) -> None:
+        r'''
+        Check the substitution arguments before touching the network.
+
+        Parameters
+        ----------
+        sae : TopKSAE
+            Trained dictionary.
+        mean : torch.Tensor
+            Centring vector.
+        scale : float
+            Normalisation scale.
+        mode : str
+            Substitution mode.
+        steps_per_forecast : int or None
+            Forward calls per forecast.
+
+        Raises
+        ------
+        ValueError
+            If any argument is inconsistent.
+        '''
+        if mode not in _MODES:
+            raise ValueError(
+                f"mode must be one of {_MODES}, got {mode!r}."
+            )
+        if not float(scale) > 0.0:
+            raise ValueError(f"scale must be positive, got {scale}.")
+        shape = tuple(torch.as_tensor(mean).shape)
+        if shape != (sae.n_input,):
+            raise ValueError(
+                f"mean has shape {shape}, expected ({sae.n_input},) "
+                "to match the dictionary."
+            )
+        if steps_per_forecast is not None and int(
+            steps_per_forecast
+        ) <= 0:
+            raise ValueError(
+                "steps_per_forecast must be positive, got "
+                f"{steps_per_forecast}."
+            )
+
+    def reconstruct(self, hidden: torch.Tensor) -> torch.Tensor:
+        r'''
+        Map a residual stream through the autoencoder and back.
+
+        The reconstruction error is added to the statistics of the
+        current step slot.
+
+        Parameters
+        ----------
+        hidden : torch.Tensor
+            Block output shaped ``(..., n_input)``.
+
+        Returns
+        -------
+        torch.Tensor
+            Reconstruction with the input's shape and dtype.
+
+        Raises
+        ------
+        ValueError
+            If the trailing dimension does not match the dictionary.
+        '''
+        if hidden.shape[-1] != self.sae.n_input:
+            raise ValueError(
+                f"Block {self.layer_index} emits width "
+                f"{hidden.shape[-1]} but the dictionary expects "
+                f"{self.sae.n_input}."
+            )
+        flat = hidden.reshape(-1, hidden.shape[-1]).float()
+        mean = self.mean.to(flat.device)
+        # The dictionary was fitted in the normalised cache space.
+        normalised = (flat - mean) * self.scale
+        recon, _, _ = self.sae(normalised)
+
+        slot = self._current_slot
+        self._residual[slot] += float(
+            (normalised - recon).pow(2).sum()
+        )
+        self._signal[slot] += float(normalised.pow(2).sum())
+        self._vectors[slot] += int(flat.shape[0])
+
+        restored = recon / self.scale + mean
+        return restored.reshape(hidden.shape).to(hidden.dtype)
+
+    def matched_noise(
+            self,
+            hidden: torch.Tensor,
+            reconstruction: torch.Tensor,
+    ) -> torch.Tensor:
+        r'''
+        Perturb activations randomly by the reconstruction error's norm.
+
+        Each token gets an isotropic random direction scaled to
+        exactly ``||hidden - reconstruction||`` for that token.  The
+        perturbation therefore has the dictionary's magnitude, spatial
+        distribution and timing, and differs only in direction.
+
+        Parameters
+        ----------
+        hidden : torch.Tensor
+            Original block output shaped ``(..., n_input)``.
+        reconstruction : torch.Tensor
+            Reconstruction with the same shape.
+
+        Returns
+        -------
+        torch.Tensor
+            Perturbed activations with the input's shape and dtype.
+        '''
+        flat = hidden.reshape(-1, hidden.shape[-1]).float()
+        error = reconstruction.reshape(flat.shape).float() - flat
+        norms = error.norm(dim=-1, keepdim=True)
+        if (
+            self._generator is None
+            or self._generator.device != flat.device
+        ):
+            self._generator = torch.Generator(device=flat.device)
+            self._generator.manual_seed(self.noise_seed)
+        noise = torch.randn(
+            flat.shape, generator=self._generator,
+            device=flat.device, dtype=flat.dtype,
+        )
+        noise = noise / noise.norm(dim=-1, keepdim=True).clamp_min(
+            1e-12
+        )
+        perturbed = flat + noise * norms
+        return perturbed.reshape(hidden.shape).to(hidden.dtype)
+
+    def _hook(
+            self,
+            module: torch.nn.Module,
+            inputs: tuple,
+            output: torch.Tensor,
+    ) -> torch.Tensor:
+        r'''
+        Forward hook returning the block output the mode prescribes.
+
+        Parameters
+        ----------
+        module : torch.nn.Module
+            The hooked block. Unused.
+        inputs : tuple
+            Positional inputs to the block. Unused.
+        output : torch.Tensor
+            Residual stream leaving the block.
+
+        Returns
+        -------
+        torch.Tensor
+            The output passed on to the next block.
+        '''
+        if self.steps_per_forecast is not None:
+            self._current_slot = self.n_calls % self.steps_per_forecast
+        self.n_calls += 1
+        if self.mode == "identity":
+            return output
+        reconstruction = self.reconstruct(output)
+        if self.mode == "observe":
+            return output
+        if self.mode == "matched_noise":
+            return self.matched_noise(output, reconstruction)
+        return reconstruction
+
+    def __enter__(self) -> "SAESubstitution":
+        r'''
+        Register the substitution hook.
+
+        Returns
+        -------
+        SAESubstitution
+            This substitution.
+        '''
+        self._handle = self.block.register_forward_hook(self._hook)
+        main_logger.info(
+            "SAE substitution active on block %d (mode=%s)",
+            self.layer_index, self.mode,
+        )
+        return self
+
+    def __exit__(self, *exc_info: object) -> None:
+        r'''
+        Remove the substitution hook.
+
+        Parameters
+        ----------
+        *exc_info : object
+            Exception information. Ignored, so exceptions propagate.
+        '''
+        if self._handle is not None:
+            self._handle.remove()
+            self._handle = None
+
+    @property
+    def explained_variance(self) -> float:
+        r'''
+        In-situ explained variance over all intercepted calls.
+
+        Returns
+        -------
+        float
+            ``1 - residual energy / signal energy`` in the normalised
+            space, or NaN when nothing has been reconstructed yet
+            (including in identity mode).
+        '''
+        signal = float(self._signal.sum())
+        if signal <= 0.0:
+            return float("nan")
+        return 1.0 - float(self._residual.sum()) / signal
+
+    def step_statistics(self) -> Optional[dict]:
+        r'''
+        Reconstruction statistics per autoregressive step.
+
+        Returns
+        -------
+        dict or None
+            ``step``, ``explained_variance``, ``mean_signal_energy``
+            (mean squared norm of a normalised token vector) and
+            ``n_vectors``, each an array over steps; entries are NaN
+            for steps with nothing reconstructed.  None when step
+            statistics were not requested.
+        '''
+        if self.steps_per_forecast is None:
+            return None
+        explained = np.full(self._signal.shape, np.nan)
+        energy = np.full(self._signal.shape, np.nan)
+        filled = self._signal > 0.0
+        explained[filled] = (
+            1.0 - self._residual[filled] / self._signal[filled]
+        )
+        counted = self._vectors > 0
+        energy[counted] = self._signal[counted] / self._vectors[counted]
+        return {
+            "step": np.arange(self._signal.size),
+            "explained_variance": explained,
+            "mean_signal_energy": energy,
+            "n_vectors": self._vectors.copy(),
+        }

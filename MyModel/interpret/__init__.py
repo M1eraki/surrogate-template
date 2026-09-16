@@ -42,16 +42,24 @@ from .sae import (
     remove_parallel_gradient,
     renormalise_decoder,
 )
+from .substitution import (
+    SAESubstitution,
+    load_normalisation,
+    load_sae_checkpoint,
+)
 
 
 __all__ = [
     "ActivationRecorder",
     "CachedActivationDataset",
+    "SAESubstitution",
     "TopKSAE",
     "compute_activation_stats",
     "decode_token_index",
     "estimate_sae_loss",
     "initialise_sae",
+    "load_normalisation",
+    "load_sae_checkpoint",
     "normalise_activations",
     "remove_parallel_gradient",
     "renormalise_decoder",
