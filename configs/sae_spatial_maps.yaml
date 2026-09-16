@@ -1,0 +1,35 @@
+# Top-20 SAE time-mean spatial activation maps.
+
+defaults:
+  - hydra: default
+  - _self_
+
+layer_index: 7
+cache_dir: data/sae/layer${layer_index}
+dict_dir: ${cache_dir}/dict_m4096_k32
+atlas_dir: ${dict_dir}/atlas
+
+atlas_path: ${atlas_dir}/atlas.npz
+out_dir: ${atlas_dir}
+output_name: figure_top20_mean_activation_maps.png
+
+top_n: 20
+panel_columns: 4
+panel_rows: 5
+colormap: viridis
+zero_color: "#ffffff"
+central_longitude: 180.0
+coastline_resolution: 110m
+coastline_linewidth: 0.35
+gridline_linewidth: 0.20
+
+figure_width_mm: 183.0
+figure_height_mm: 230.0
+figure_dpi: 600
+overwrite: false
+logging_level: INFO
+exp_name: "sae_spatial_maps_l${layer_index}"
+
+hydra:
+  run:
+    dir: data/sae/runs/${exp_name}
