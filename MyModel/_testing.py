@@ -5,10 +5,10 @@ r'''Console entry point that runs the full Flow-ESM test suite.
 
 ``flow-test`` runs the test suite of the generated project together with
 the test suites of every framework submodule (``flow-*``) that has been
-pulled into the project. All tests are executed in a single, aggregated
-``pytest`` run with combined coverage across the project and submodule
-packages; execution continues through failures and the aggregated exit
-code is non-zero if any test fails.
+pulled into the project. Each suite runs in an isolated ``pytest`` process
+because every submodule owns a top-level ``tests`` package. Execution
+continues through failures and the final exit code is non-zero if any
+suite fails.
 '''
 
 # System modules
@@ -129,7 +129,7 @@ def _build_command(
 
 def main() -> int:
     r'''
-    Run the aggregated Flow-ESM test suite.
+    Run the Flow-ESM test suites in isolated pytest processes.
 
     Discovers the project and pulled-submodule test directories, then
     runs a single ``pytest`` invocation across all of them with combined
@@ -157,13 +157,18 @@ def main() -> int:
         )
         return 1
 
-    command = _build_command(test_paths, cov_packages)
     print(
         f'flow-test: running {len(test_paths)} test suite(s) '
         f'from {root}'
     )
-    result = subprocess.run(command, cwd=str(root))
-    return result.returncode
+    exit_code = 0
+    for test_path, cov_package in zip(test_paths, cov_packages):
+        print(f'flow-test: running {test_path}')
+        command = _build_command([test_path], [cov_package])
+        result = subprocess.run(command, cwd=str(root))
+        if result.returncode != 0:
+            exit_code = result.returncode
+    return exit_code
 
 
 if __name__ == '__main__':

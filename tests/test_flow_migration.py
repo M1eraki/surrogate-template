@@ -1,6 +1,7 @@
 """Integration contract for the Flow framework migration."""
 
 import inspect
+from types import SimpleNamespace
 
 import torch
 from omegaconf import OmegaConf
@@ -300,3 +301,36 @@ def test_forecast_compatibility_exports_point_to_flow() -> None:
 
     assert CompatibilityWriter is OutputWriter
     assert CompatibilityBuilder is ForecastStoreBuilder
+
+
+def test_flow_test_runs_each_suite_in_an_isolated_pytest_process(
+    monkeypatch: pytest.MonkeyPatch,
+    tmp_path,
+) -> None:
+    from MyModel import _testing
+
+    calls: list[list[str]] = []
+
+    def fake_run(command: list[str], cwd: str):
+        calls.append(command)
+        return SimpleNamespace(returncode=0)
+
+    monkeypatch.setattr(_testing, "_project_root", lambda: tmp_path)
+    monkeypatch.setattr(
+        _testing,
+        "_discover_targets",
+        lambda root: (
+            ["tests", "flow-core/tests", "flow-train/tests"],
+            ["MyModel", "flow_core", "flow_train"],
+        ),
+    )
+    monkeypatch.setattr(_testing.subprocess, "run", fake_run)
+
+    assert _testing.main() == 0
+    assert len(calls) == 3
+    assert ["tests", "flow-core/tests", "flow-train/tests"] == [
+        call[3] for call in calls
+    ]
+    assert ["--cov=MyModel", "--cov=flow_core", "--cov=flow_train"] == [
+        call[4] for call in calls
+    ]
