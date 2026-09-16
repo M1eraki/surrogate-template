@@ -81,10 +81,10 @@ MyModel.forecast.validation module
    :undoc-members:
    :show-inheritance:
 
-MyModel.forecast.config module
+flow_forecast.forecast.config module
 ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
 
-.. automodule:: MyModel.forecast.config
+.. automodule:: flow_forecast.forecast.config
    :members:
    :undoc-members:
    :show-inheritance:
@@ -97,10 +97,10 @@ MyModel.forecast.forecast\_model module
    :undoc-members:
    :show-inheritance:
 
-MyModel.forecast.runner module
+flow_forecast.forecast.runner module
 ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
 
-.. automodule:: MyModel.forecast.runner
+.. automodule:: flow_forecast.forecast.runner
    :members:
    :undoc-members:
    :show-inheritance:
@@ -113,18 +113,18 @@ MyModel.forecast.checkpoint module
    :undoc-members:
    :show-inheritance:
 
-MyModel.forecast.environment module
+flow_core.inference.environment module
 ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
 
-.. automodule:: MyModel.forecast.environment
+.. automodule:: flow_core.inference.environment
    :members:
    :undoc-members:
    :show-inheritance:
 
-MyModel.forecast.input module
+flow_forecast.forecast.input module
 ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
 
-.. automodule:: MyModel.forecast.input
+.. automodule:: flow_forecast.forecast.input
    :members:
    :private-members:
    :undoc-members:

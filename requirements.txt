@@ -1,3 +1,8 @@
+# framework submodules (editable)
+-e ./flow-core
+-e ./flow-train
+-e ./flow-forecast
+
 # core dependencies
 torch           # install with the appropriate CUDA index URL
 torchvision

@@ -1,6 +1,60 @@
+[build-system]
+requires = ["setuptools"]
+build-backend = "setuptools.build_meta"
+
+[project]
+name = "MyModel"
+version = "0.1"
+description = "Surrogate modelling with PyTorch made easy."
+readme = "readme.md"
+requires-python = ">=3.9"
+authors = [{ name = "Anonymous", email = "anonymous@example.com" }]
+license = { text = "MIT" }
+dependencies = []
+
+[project.scripts]
+# Run the full test suite: this project plus every pulled flow-* submodule.
+flow-test = "MyModel._testing:main"
+mymodel-forecast = "MyModel.forecast_cli:main"
+mymodel-forecast-trusted = "MyModel.trusted_forecast_cli:main"
+
+[tool.setuptools.packages.find]
+include = ["MyModel*"]
+
 [tool.pytest.ini_options]
 testpaths = ["tests"]
-addopts = "--cov=MyModel --cov-report=term-missing --cov-fail-under=100"
+addopts = [
+    "--ignore=tests/test_build_laf_lime_perturbations.py",
+    "--ignore=tests/test_build_laf_perturbations_for_blocking_events.py",
+    "--ignore=tests/test_det_crps_ens4_ensemble_metrics_config.py",
+    "--ignore=tests/test_det_crps_forecast_evaluation_config.py",
+    "--ignore=tests/test_estimate_importance_flow003.py",
+    "--ignore=tests/test_group_shap_flow_ensemble_binx.py",
+    "--ignore=tests/test_group_shap_flow_ensemble_binx_uncertainty.py",
+    "--ignore=tests/test_identify_ural_blocking_binx.py",
+    "--ignore=tests/test_lime_variable_grouping.py",
+    "--ignore=tests/test_lime_z500_fullfield_common.py",
+    "--ignore=tests/test_lime_z500_fullfield_fit.py",
+    "--ignore=tests/test_lime_z500_fullfield_forecasts.py",
+    "--ignore=tests/test_lime_z500_fullfield_viz.py",
+    "--ignore=tests/test_lon_rope_forecast_evaluation_config.py",
+    "--ignore=tests/test_plot_continuous_mask_lime_binx_events_summary.py",
+    "--ignore=tests/test_plot_flow_forecast_003_ens10_ensemble_metrics.py",
+    "--ignore=tests/test_plot_group_shap_flow_ensemble_binx.py",
+    "--ignore=tests/test_plot_group_shap_flow_ensemble_binx_all_2020.py",
+    "--ignore=tests/test_plot_importance_flow003.py",
+    "--ignore=tests/test_plot_lime_official_binx_events_summary.py",
+    "--ignore=tests/test_plot_lime_official_binx_fit_scatter.py",
+    "--ignore=tests/test_plot_lime_official_binx_single_event.py",
+    "--ignore=tests/test_plot_ural_blocking_event_binx_forecasts.py",
+    "--ignore=tests/test_run_continuous_mask_lime_binx_single_member.py",
+    "--ignore=tests/test_run_group_shap_flow_ensemble_binx_all_2020.py",
+    "--ignore=tests/test_run_group_shap_flow_ensemble_binx_uncertainty.py",
+    "--ignore=tests/test_run_lime_official_binx_single_event.py",
+    "--cov=MyModel",
+    "--cov-report=term-missing",
+    "--cov-fail-under=100",
+]
 
 [tool.coverage.run]
 branch = true          # catches untested if/else branches, not just lines

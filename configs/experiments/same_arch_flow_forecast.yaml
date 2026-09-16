@@ -1,6 +1,6 @@
 # @package _global_
 defaults:
-  - override /forecast_module: same_arch_flow
+  - override /inference_module: same_arch_flow
   - _self_
 
 exp_name: same_arch_flow_forecast

@@ -21,8 +21,8 @@ from typing import Dict, Iterable, Optional, Sequence
 import torch
 
 # Internal modules
-from .post_module import PostModule
-from .pre_module import PreModule
+from flow_core.post_processing.module import PostModule
+from flow_core.pre_processing.module import PreModule
 
 
 main_logger = logging.getLogger(__name__)

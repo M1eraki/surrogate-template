@@ -110,12 +110,12 @@ def _build_loader(
 
 def _load_module(cfg: DictConfig) -> object:
     r'''
-    Instantiate the forecast module and load trained weights.
+    Instantiate the inference module and load trained weights.
 
     Parameters
     ----------
     cfg : DictConfig
-        Script configuration providing ``forecast_module``,
+        Script configuration providing ``inference_module``,
         ``ckpt_path`` and ``load_ema``.
 
     Returns
@@ -128,14 +128,14 @@ def _load_module(cfg: DictConfig) -> object:
 
     # Reuse the project's checkpoint key handling rather than
     # duplicating the EMA remapping and compiled-prefix stripping.
-    from MyModel.forecast.checkpoint import (
+    from flow_core.inference.checkpoint import (
         _prepare_checkpoint_state_dict,
     )
 
     main_logger.info(
-        f"Instantiating <{cfg.forecast_module._target_}>"
+        f"Instantiating <{cfg.inference_module._target_}>"
     )
-    module = instantiate(cfg.forecast_module)
+    module = instantiate(cfg.inference_module)
 
     if cfg.get("ckpt_path", None) is not None:
         main_logger.info(f"Loading checkpoint {cfg.ckpt_path}")
@@ -146,7 +146,7 @@ def _load_module(cfg: DictConfig) -> object:
         )
         state_dict = _prepare_checkpoint_state_dict(
             checkpoint=checkpoint,
-            forecast_module=module,
+            inference_module=module,
             load_ema=cfg.get("load_ema", False),
         )
         result = module.load_state_dict(state_dict, strict=False)
@@ -474,7 +474,7 @@ def cache_task(cfg: DictConfig) -> None:
         token_coordinates,
     )
 
-    # Pull data / pipelines / network / forecast_module straight from
+    # Pull data / pipelines / network / inference_module straight from
     # the probed training run, so the SAE is never built against a
     # retyped architecture.
     cfg = resolve_forecast_config(cfg)

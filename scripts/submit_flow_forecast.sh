@@ -30,7 +30,7 @@ TRAINER_DEVICES="${TRAINER_DEVICES:-1}"
 TRAINER_STRATEGY="${TRAINER_STRATEGY:-auto}"
 
 IO_RECREATE_STORE="${IO_RECREATE_STORE:-true}"
-FORECAST_ENTRYPOINT="${FORECAST_ENTRYPOINT:-scripts.forecast_trusted_ckpt}"
+FORECAST_ENTRYPOINT="${FORECAST_ENTRYPOINT:-mymodel-forecast-trusted}"
 
 cd "${REPO_DIR}"
 
@@ -53,7 +53,7 @@ bash scripts/run_forecast_tmux.sh \
   trainer.accelerator="${TRAINER_ACCELERATOR}" \
   trainer.devices="${TRAINER_DEVICES}" \
   trainer.strategy="${TRAINER_STRATEGY}" \
-  forecast_module.integration_steps="${INTEGRATION_STEPS}" \
-  forecast_module.noise_variance="${NOISE_VARIANCE}" \
+  inference_module.integration_steps="${INTEGRATION_STEPS}" \
+  inference_module.noise_variance="${NOISE_VARIANCE}" \
   io.recreate_store="${IO_RECREATE_STORE}" \
   "$@"

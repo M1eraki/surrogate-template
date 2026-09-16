@@ -1,1 +1,1 @@
-_target_: MyModel.pipelines.PrePipeline
+_target_: flow_core.pre_processing.PrePipeline

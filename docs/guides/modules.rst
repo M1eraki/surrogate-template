@@ -27,7 +27,7 @@ The current package includes three modules:
   - Subclasses implement
     :py:meth:`~MyModel.modules.forecast_module.ForecastModule.forward`; all
     prediction-loop and zarr I/O logic lives outside this class in
-    ``ForecastInference`` or ``scripts/forecast.py``.
+    ``ForecastInference`` or ``mymodel-forecast``.
 
 - :py:mod:`MyModel.modules.train_module`:
 
@@ -67,7 +67,7 @@ Implicit assumptions and constraints
 - post-pipeline branches (for example ``states_surface`` and
   ``states_levels``) implement both ``forward`` and ``to_latent``, and
 - subclasses of :py:class:`ForecastModule` do not implement prediction
-  loops or I/O — those are wired externally via ``scripts/forecast.py``.
+  loops or I/O — those are wired externally via ``mymodel-forecast``.
 
 Extension and implementation instructions
 -----------------------------------------
@@ -159,4 +159,4 @@ Custom forecast module
        return out_surface, out_levels
 
 For full pipeline integration (autoregressive rollout and zarr output),
-wire the concrete subclass through ``scripts/forecast.py``.
+wire the concrete subclass through ``mymodel-forecast``.

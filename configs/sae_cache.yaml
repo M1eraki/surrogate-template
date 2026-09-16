@@ -10,7 +10,7 @@ defaults:
   - pre_pipeline: null
   - post_pipeline: null
   - network: null
-  - forecast_module: null
+  - inference_module: null
   - _self_
   - optional experiments: null
 
@@ -29,7 +29,7 @@ out_dir: data/sae/layer${layer_index}
 
 # Point at a finished training run and its saved hydra/config.yaml
 # supplies data, pre_pipeline, post_pipeline and network, infers the
-# forecast module from train_module._target_, and sets ckpt_path to
+# inference module from train_module._target_, and sets ckpt_path to
 # <dir>/best.ckpt. This is the reliable way to probe a model: the
 # network width and variable indices come from the run itself rather
 # than being retyped, so the SAE can never be built against the wrong
@@ -84,7 +84,10 @@ hydra:
     dir: data/sae/runs/${exp_name}
 
 # Overwrite network and pipeline configuration to use config groups
-forecast_module:
+inference_module:
   network: ${network}
   pre_pipeline: ${pre_pipeline}
   post_pipeline: ${post_pipeline}
+
+# Historical override namespace accepted by the project resolver.
+forecast_module: {}

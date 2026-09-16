@@ -4,7 +4,7 @@ defaults:
   - pre_pipeline: null
   - post_pipeline: null
   - network: null
-  - forecast_module: null
+  - inference_module: null
   - _self_
   - optional experiments: null
 
@@ -27,6 +27,7 @@ dask:
   dashboard_address: null  # Dask dashboard address (None to disable)
   n_prefetch_init: 1  # Number of init state chunks to prefetch
   n_prefetch_forcing: 3  # Number of forcing chunks to prefetch
+  n_persist_flush: 128  # Bound pending asynchronous zarr writes
 
 # Model checkpoint path
 ckpt_path: "data/models/${exp_name}/best.ckpt" # Path to model checkpoint for forecasting (null to skip loading)
@@ -72,8 +73,13 @@ logging_level: INFO
 # Experiment naming
 exp_name: "${now:%Y-%m-%d}_${now:%H-%M-%S}"
 
-# Overwrite network and pipeline configuration to use config groups
-forecast_module:
+# Canonical Flow inference module. Project startup resolves and copies the
+# network/pipelines into this node before delegating to flow-forecast.
+inference_module:
   network: ${network}
   pre_pipeline: ${pre_pipeline}
   post_pipeline: ${post_pipeline}
+
+# Historical CLI overrides such as ``forecast_module.integration_steps=...``
+# remain accepted by MyModel.forecast_config.resolve_forecast_config.
+forecast_module: {}

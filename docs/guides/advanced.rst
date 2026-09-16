@@ -437,7 +437,7 @@ applies only to the current Python session.
 
 .. code-block:: bash
 
-   python scripts/forecast.py \
+   mymodel-forecast \
        --config-dir examples/advanced/configs \
        ckpt_path=/path/to/data/advanced/best.ckpt \
        data.test_path=/path/to/data/advanced/test.zarr \

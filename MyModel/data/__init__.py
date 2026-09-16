@@ -1,23 +1,9 @@
-#!/bin/env python
-# -*- coding: utf-8 -*-
-#
-# @author: Anonymous, anonymous@example.com
-#
-#    Copyright (C) 2026  Anonymous
+"""Compatibility exports for project data configuration targets."""
 
-# System modules
-import logging
+from flow_train.data import TrainDataset
 
-# External modules
+from MyModel.modules.data_module import MyModelTrainDataModule
 
-# Internal modules
-from .dataset import TrainDataset
-from .data_module import TrainDataModule
+TrainDataModule = MyModelTrainDataModule
 
-
-main_logger = logging.getLogger(__name__)
-
-__all__ = [
-    "TrainDataset",
-    "TrainDataModule",
-]
+__all__ = ["MyModelTrainDataModule", "TrainDataModule", "TrainDataset"]

@@ -385,17 +385,17 @@ subset of the forecast configs (strided by DP rank).
      +-- fabric.barrier()
      +-- rank 0: completeness check
 
-The :py:class:`~MyModel.forecast.runner.PrefetchIterator` class
+The :py:class:`~flow_forecast.forecast.runner.PrefetchIterator` class
 provides a reusable deque-based iterator for persisting work ahead of
 consumption. It maintains a bounded buffer of in-flight items and
 yields results in submission order.
 
 .. autosummary::
 
-   MyModel.forecast.runner.run_forecast
-   MyModel.forecast.runner.run_batch
-   MyModel.forecast.runner.initialize_io
-   MyModel.forecast.runner.PrefetchIterator
+   flow_forecast.forecast.runner.run_forecast
+   flow_forecast.forecast.runner.run_batch
+   flow_forecast.forecast.runner.initialize_io
+   flow_forecast.forecast.runner.PrefetchIterator
 
 Hardware and precision
 ----------------------
@@ -425,7 +425,7 @@ the appropriate strategy based on the number of devices.
 Lightning Fabric is a lightweight wrapper from the PyTorch Lightning project
 that handles device placement, parallelism, and mixed-precision arithmetic
 without requiring a full training loop setup. These values are consumed by
-``_launch_forecast()`` in ``scripts/forecast.py`` to construct a
+``_launch_forecast()`` in ``mymodel-forecast`` to construct a
 :py:class:`lightning.fabric.Fabric` instance. That instance is passed to
 each worker via ``fabric.launch()``, and
 :py:class:`~MyModel.forecast.ForecastModel` receives it for
@@ -438,7 +438,7 @@ To run inference on a GPU with bfloat16 mixed precision, override the
 
 .. code-block:: bash
 
-   python scripts/forecast.py \
+   mymodel-forecast \
        trainer.accelerator=gpu \
        trainer.devices=1 \
        trainer.precision=bf16-mixed \
@@ -464,7 +464,7 @@ in the file defaults:
 
 .. code-block:: bash
 
-   python scripts/forecast.py +computer=modern_multicuda \
+   mymodel-forecast +computer=modern_multicuda \
        ckpt_path=data/models/best.ckpt
 
 This overrides the ``trainer:`` defaults with the GPU settings defined
@@ -484,21 +484,21 @@ API References
 .. autosummary::
 
    MyModel.forecast.forecast_model.ForecastModel
-   MyModel.forecast.environment.setup_environment
-   MyModel.forecast.environment.initialize_client
+   flow_core.inference.environment.setup_environment
+   flow_core.inference.environment.initialize_client
    MyModel.forecast.checkpoint.load_forecast_model
 
 Running a forecast
 ------------------
 
-The Hydra entry point is ``scripts/forecast.py``. Configuration is assembled
-from files under ``configs/`` (``data/``, ``forecast_module/``, ``computer/``)
+The Hydra entry point is ``mymodel-forecast``. Configuration is assembled
+from files under ``configs/`` (``data/``, ``inference_module/``, ``computer/``)
 and can be overridden on the command line:
 
 .. code-block:: bash
 
-   python scripts/forecast.py \
-       forecast_module=generative_flow \
+   mymodel-forecast \
+       inference_module=generative_flow \
        +computer=macbook \
        ckpt_path=data/models/flow/my_model.ckpt \
        io.data_path=data/train_data/wb2_64x32 \
@@ -514,7 +514,7 @@ and can be overridden on the command line:
 Key config groups:
 
 - ``data/`` (e.g. ``wb2_64x32.yaml``) -- dataset paths and variable lists.
-- ``forecast_module/`` (e.g. ``generative_flow.yaml``) -- module class and
+- ``inference_module/`` (e.g. ``generative_flow.yaml``) -- module class and
   checkpoint path.
 - ``computer/`` (e.g. ``macbook.yaml``) -- ``trainer`` hardware keys
   (accelerator, devices, precision, strategy).
@@ -659,8 +659,8 @@ written (no ``NaN`` values remain).
 
 .. autosummary::
 
-   MyModel.forecast.runner.run_forecast
-   MyModel.forecast.config.generate_forecast_configs
-   MyModel.forecast.environment.setup_environment
-   MyModel.forecast.environment.initialize_client
+   flow_forecast.forecast.runner.run_forecast
+   flow_forecast.forecast.config.generate_forecast_configs
+   flow_core.inference.environment.setup_environment
+   flow_core.inference.environment.initialize_client
    MyModel.forecast.validation.validate_dask_addresses

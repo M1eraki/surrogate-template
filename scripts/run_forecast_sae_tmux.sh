@@ -62,7 +62,7 @@ EXP_NAME="${EXP_NAME:-${DEFAULT_EXP}}"
 INIT_START="${INIT_START:-2020-01-01 00:00:00}"
 INIT_END="${INIT_END:-2020-12-31 18:00:00}"
 
-export FORECAST_ENTRYPOINT="${FORECAST_ENTRYPOINT:-scripts.forecast_sae}"
+export FORECAST_ENTRYPOINT="${FORECAST_ENTRYPOINT:-${PYTHON_BIN:-python} -m scripts.forecast_sae}"
 export SESSION_NAME="${SESSION_NAME:-mymodel-forecast-sae-${EXP_NAME#det_forecast_001_sae_}}"
 
 # Overrides copied from data/models/det_forecast_001/hydra/overrides.yaml,
