@@ -25,7 +25,7 @@ if [[ ! -f "${HOME}/.netrc" ]]; then
   exit 1
 fi
 
-python -m scripts.train --multirun \
+flow-train --multirun \
   experiments=same_arch_flow_train \
   exp_name="${EXP_NAME}" \
   +computer=jeanzay_multi_wandb \

@@ -2,6 +2,7 @@
 
 import torch
 from omegaconf import OmegaConf
+import pytest
 
 from flow_train.data import TrainDataset
 from flow_train import TrainingModule
@@ -146,3 +147,56 @@ def test_resolver_links_new_and_legacy_inference_keys() -> None:
         assert resolved[key].network == resolved.network
         assert resolved[key].pre_pipeline == resolved.pre_pipeline
         assert resolved[key].post_pipeline == resolved.post_pipeline
+
+
+def test_project_forecast_entry_resolves_before_flow_launch(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    from MyModel import forecast_cli
+
+    cfg = OmegaConf.create({"marker": "raw"})
+    resolved = OmegaConf.create({"marker": "resolved"})
+    calls: list[tuple[str, str]] = []
+
+    monkeypatch.setattr(
+        forecast_cli,
+        "resolve_forecast_config",
+        lambda value: resolved if value is cfg else None,
+    )
+    monkeypatch.setattr(
+        forecast_cli,
+        "_write_resolved_config",
+        lambda value: calls.append(("write", value.marker)),
+    )
+    monkeypatch.setattr(
+        forecast_cli,
+        "_launch_forecast",
+        lambda value: calls.append(("launch", value.marker)),
+    )
+
+    forecast_cli.launch(cfg)
+
+    assert calls == [("write", "resolved"), ("launch", "resolved")]
+
+
+@pytest.mark.parametrize(
+    ("path", "expected"),
+    [("local.ckpt", False), ("weights.pt", True)],
+)
+def test_trusted_loader_only_relaxes_local_checkpoints(
+    monkeypatch: pytest.MonkeyPatch,
+    path: str,
+    expected: bool,
+) -> None:
+    from MyModel import trusted_forecast_cli
+
+    received: dict[str, object] = {}
+
+    def fake_load(*args: object, **kwargs: object) -> object:
+        received.update(kwargs)
+        return object()
+
+    monkeypatch.setattr(trusted_forecast_cli, "_ORIGINAL_TORCH_LOAD", fake_load)
+    trusted_forecast_cli._trusted_torch_load(path, weights_only=True)
+
+    assert received["weights_only"] is expected

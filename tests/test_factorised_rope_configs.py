@@ -24,7 +24,7 @@ def compose(experiment: str) -> DictConfig:
         [
             sys.executable,
             "-m",
-            "scripts.train",
+            "flow_train",
             "--cfg",
             "job",
             f"experiments={experiment}",
@@ -59,8 +59,8 @@ def test_deterministic_factorised_training_config() -> None:
     assert config.train_module._target_ == (
         "MyModel.modules.SameArchTrainModule"
     )
-    assert config.pre_pipeline._target_ == "MyModel.pipelines.PrePipeline"
-    assert config.post_pipeline._target_ == "MyModel.pipelines.PostPipeline"
+    assert config.pre_pipeline._target_ == "flow_core.pre_processing.PrePipeline"
+    assert config.post_pipeline._target_ == "flow_core.post_processing.PostPipeline"
 
 
 def test_flow_factorised_training_config() -> None:
@@ -72,8 +72,8 @@ def test_flow_factorised_training_config() -> None:
     assert config.train_module._target_ == (
         "MyModel.modules.SameArchFlowTrainModule"
     )
-    assert config.pre_pipeline._target_ == "MyModel.pipelines.PrePipeline"
-    assert config.post_pipeline._target_ == "MyModel.pipelines.PostPipeline"
+    assert config.pre_pipeline._target_ == "flow_core.pre_processing.PrePipeline"
+    assert config.post_pipeline._target_ == "flow_core.post_processing.PostPipeline"
 
 
 def test_existing_positional_experiments_keep_their_targets() -> None:

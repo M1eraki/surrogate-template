@@ -15,9 +15,11 @@ dependencies = []
 [project.scripts]
 # Run the full test suite: this project plus every pulled flow-* submodule.
 flow-test = "MyModel._testing:main"
+mymodel-forecast = "MyModel.forecast_cli:main"
+mymodel-forecast-trusted = "MyModel.trusted_forecast_cli:main"
 
 [tool.setuptools.packages.find]
-include = ["MyModel"]
+include = ["MyModel*"]
 
 [tool.pytest.ini_options]
 testpaths = ["tests"]

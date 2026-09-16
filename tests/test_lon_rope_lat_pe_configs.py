@@ -33,7 +33,7 @@ def _compose_experiment(experiment: str) -> DictConfig:
         [
             sys.executable,
             "-m",
-            "scripts.train",
+            "flow_train",
             "--cfg",
             "job",
             f"experiments={experiment}",
@@ -56,7 +56,7 @@ def _compose_forecast_experiment(experiment: str) -> DictConfig:
         [
             sys.executable,
             "-m",
-            "scripts.forecast_trusted_ckpt",
+            "MyModel.trusted_forecast_cli",
             "--cfg",
             "job",
             f"experiments={experiment}",

@@ -53,7 +53,7 @@ which python
 python --version
 nvidia-smi -L
 
-srun python -m scripts.train \
+srun flow-train \
   experiments=same_arch_flow_train \
   exp_name="${EXP_NAME}" \
   hydra.job.chdir=false \

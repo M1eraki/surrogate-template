@@ -9,14 +9,14 @@ CONDA_SH="${CONDA_SH:-/cerea_raid/users/chaopeng.ji/miniconda3/etc/profile.d/con
 CONDA_ENV_NAME="${CONDA_ENV_NAME:-MyModel}"
 LOG_ROOT="${LOG_ROOT:-${REPO_DIR}/logs/${SESSION_NAME}}"
 OMP_THREADS="${OMP_NUM_THREADS:-1}"
-PYTHON_BIN="${PYTHON_BIN:-python}"
+TRAIN_ENTRYPOINT="${TRAIN_ENTRYPOINT:-flow-train}"
 TIMESTAMP="$(date +%Y%m%d_%H%M%S)"
 RUN_NAME="${RUN_NAME:-${SESSION_NAME}_${TIMESTAMP}}"
 LOG_FILE="${LOG_ROOT}/${RUN_NAME}.log"
 CMD_FILE="${LOG_ROOT}/${RUN_NAME}.cmd"
 PID_FILE="${LOG_ROOT}/${RUN_NAME}.tmux_session"
 LAUNCHER_FILE="${LOG_ROOT}/${RUN_NAME}.launcher.sh"
-CMD_STRING="${PYTHON_BIN} -m scripts.train hydra.job.chdir=false"
+CMD_STRING="${TRAIN_ENTRYPOINT} hydra.job.chdir=false"
 HAS_PROGRESS_OVERRIDE=0
 
 mkdir -p "${LOG_ROOT}"

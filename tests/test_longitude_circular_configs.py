@@ -25,7 +25,7 @@ def _compose_experiment(experiment: str) -> DictConfig:
         [
             sys.executable,
             "-m",
-            "scripts.train",
+            "flow_train",
             "--cfg",
             "job",
             f"experiments={experiment}",
