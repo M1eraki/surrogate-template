@@ -209,7 +209,7 @@ def test_trusted_loader_only_relaxes_local_checkpoints(
 
 
 def test_sae_cache_uses_flow_inference_checkpoint_contract() -> None:
-    from scripts.cache_activations import _load_module
+    from MyModel.interpret.cache_activations import _load_module
 
     source = inspect.getsource(_load_module)
     assert "flow_core.inference.checkpoint" in source

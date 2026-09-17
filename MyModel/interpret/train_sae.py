@@ -36,11 +36,11 @@ Examples
 --------
 Train the main dictionary::
 
-    python scripts/train_sae.py
+    python -m MyModel.interpret.train_sae
 
 Run the frozen-dictionary control::
 
-    python scripts/train_sae.py freeze_decoder=true \
+    python -m MyModel.interpret.train_sae freeze_decoder=true \
         out_dir=data/sae/layer08/control_c2
 '''
 
@@ -584,8 +584,8 @@ def train_task(cfg: DictConfig) -> None:
 
 @hydra.main(
     version_base=None,
-    config_path="../configs/",
-    config_name="sae_train",
+    config_path="../../configs/",
+    config_name="sae/sae_train",
 )
 def main_train_sae(cfg: DictConfig) -> None:
     r'''

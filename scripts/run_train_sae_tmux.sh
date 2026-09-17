@@ -41,7 +41,7 @@ LOG_FILE="${LOG_ROOT}/${RUN_NAME}.log"
 CMD_FILE="${LOG_ROOT}/${RUN_NAME}.cmd"
 PID_FILE="${LOG_ROOT}/${RUN_NAME}.tmux_session"
 LAUNCHER_FILE="${LOG_ROOT}/${RUN_NAME}.launcher.sh"
-CMD_STRING="${PYTHON_BIN} -m scripts.train_sae hydra.job.chdir=false"
+CMD_STRING="${PYTHON_BIN} -m MyModel.interpret.train_sae hydra.job.chdir=false"
 HAS_LAYER_OVERRIDE=0
 
 mkdir -p "${LOG_ROOT}"

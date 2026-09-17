@@ -85,7 +85,7 @@ def load_sae_checkpoint(
     Parameters
     ----------
     path : str
-        Checkpoint written by ``scripts/train_sae.py``.
+        Checkpoint written by ``MyModel.interpret.train_sae``.
     map_location : str, optional, default = "cpu"
         Device the tensors are loaded onto.
 
@@ -135,7 +135,7 @@ def load_normalisation(
     Parameters
     ----------
     meta_path : str
-        ``*_meta.npz`` written by ``scripts/cache_activations.py``.
+        ``*_meta.npz`` written by ``MyModel.interpret.cache_activations``.
         The training split's metadata is the one that defines the
         normalised space.
 

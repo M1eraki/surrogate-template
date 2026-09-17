@@ -14,12 +14,13 @@ dataset with its normalisation and token/grid bookkeeping
 (:mod:`~MyModel.interpret.activation_data`), and the TopK sparse
 autoencoder itself (:mod:`~MyModel.interpret.sae`).
 
-The workflow is deliberately two-stage: ``scripts/cache_activations.py``
-writes a normalised activation cache once, and
-``scripts/train_sae.py`` trains dictionaries from that cache.  The
-cache is reused across the hyper-parameter sweep and across the
-random-model and random-dictionary control runs, so paying its storage
-cost once is far cheaper than recomputing the forward pass each time.
+The workflow is deliberately two-stage:
+``MyModel.interpret.cache_activations`` writes a normalised activation
+cache once, and ``MyModel.interpret.train_sae`` trains dictionaries from
+that cache.  The cache is reused across the hyper-parameter sweep and
+across the random-model and random-dictionary control runs, so paying
+its storage cost once is far cheaper than recomputing the forward pass
+each time.
 '''
 
 # System modules

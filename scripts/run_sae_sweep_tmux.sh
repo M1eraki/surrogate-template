@@ -84,7 +84,7 @@ printf '%s\n' "# sweep m=[${SWEEP_M}] k=[${SWEEP_K}]" >> "${CMD_FILE}"
 for m in ${SWEEP_M}; do
     for k in ${SWEEP_K}; do
         printf '%s\n' \
-            "${PYTHON_BIN} -m scripts.train_sae layer_index=${LAYER_INDEX} sae.n_dict=${m} sae.k=${k}" \
+            "${PYTHON_BIN} -m MyModel.interpret.train_sae layer_index=${LAYER_INDEX} sae.n_dict=${m} sae.k=${k}" \
             >> "${CMD_FILE}"
     done
 done
@@ -131,7 +131,7 @@ for m in ${SWEEP_M}; do
     echo "[\$(stamp)] === m=\${m} k=\${k} lr=\${lr} k_aux=\${k_aux} ===" \\
         | tee -a "${LOG_FILE}"
 
-    if ${PYTHON_BIN} -m scripts.train_sae hydra.job.chdir=false \\
+    if ${PYTHON_BIN} -m MyModel.interpret.train_sae hydra.job.chdir=false \\
         layer_index=${LAYER_INDEX} \\
         sae.n_dict="\${m}" \\
         sae.k="\${k}" \\

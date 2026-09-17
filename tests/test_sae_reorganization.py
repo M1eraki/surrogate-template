@@ -16,6 +16,7 @@ CONFIG_NAMES = (
     "sae_spatial_maps",
     "forecast_sae",
 )
+TRAINING_MODULES = ("cache_activations", "train_sae")
 
 
 def test_sae_configs_live_only_in_nested_directory() -> None:
@@ -62,3 +63,27 @@ def test_nested_sae_config_interpolations_match_original_contract() -> None:
     assert spectrum_cfg.sae_path.endswith("dict_m4096_k32/sae.pt")
     assert spatial_cfg.atlas_path.endswith("dict_m4096_k32/atlas/atlas.npz")
     assert forecast_cfg.sae.sae_path.endswith("dict_m4096_k32/sae.pt")
+
+
+def test_sae_training_modules_live_only_in_interpret_package() -> None:
+    for name in TRAINING_MODULES:
+        assert (PROJECT_ROOT / "MyModel" / "interpret" / f"{name}.py").is_file()
+        assert not (PROJECT_ROOT / "scripts" / f"{name}.py").exists()
+
+
+@pytest.mark.parametrize(
+    ("launcher", "new_module", "old_module"),
+    [
+        ("run_cache_activations_tmux.sh", "MyModel.interpret.cache_activations", "scripts.cache_activations"),
+        ("run_train_sae_tmux.sh", "MyModel.interpret.train_sae", "scripts.train_sae"),
+        ("run_sae_sweep_tmux.sh", "MyModel.interpret.train_sae", "scripts.train_sae"),
+    ],
+)
+def test_training_launchers_use_interpret_modules(
+        launcher: str,
+        new_module: str,
+        old_module: str,
+) -> None:
+    source = (PROJECT_ROOT / "scripts" / launcher).read_text()
+    assert new_module in source
+    assert old_module not in source

@@ -34,7 +34,7 @@ Examples
 --------
 Cache the training split at block 8 of 16::
 
-    python scripts/cache_activations.py layer_index=7 split=train
+    python -m MyModel.interpret.cache_activations layer_index=7 split=train
 '''
 
 # System modules
@@ -504,7 +504,7 @@ def cache_task(cfg: DictConfig) -> None:
         keep_on_cpu=False,
     )
     # The residual stream width printed here is what sae.n_input must
-    # be set to in configs/sae_train.yaml.
+    # be set to in configs/sae/sae_train.yaml.
     main_logger.info(
         "Probing block %d of %d, residual stream width %s",
         recorder.layer_index,
@@ -546,8 +546,8 @@ def cache_task(cfg: DictConfig) -> None:
 
 @hydra.main(
     version_base=None,
-    config_path="../configs/",
-    config_name="sae_cache",
+    config_path="../../configs/",
+    config_name="sae/sae_cache",
 )
 def main_cache(cfg: DictConfig) -> None:
     r'''
