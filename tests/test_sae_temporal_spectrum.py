@@ -23,7 +23,7 @@ def test_spectrum_config_targets_only_main_sae() -> None:
             config_dir=str(PROJECT_ROOT / "configs"),
             version_base=None,
     ):
-        cfg = compose(config_name="sae_spectrum")
+        cfg = compose(config_name="sae/sae_spectrum")
 
     assert cfg.layer_index == 7
     assert cfg.sae_path.endswith("dict_m4096_k32/sae.pt")
@@ -39,7 +39,7 @@ def test_spectrum_config_targets_only_main_sae() -> None:
 
 def test_area_weights_are_normalized_cosine_latitude() -> None:
     r'''Weights equal normalized cosine cell areas.'''
-    from scripts.sae_temporal_spectrum import _area_weights
+    from evaluation.sae.sae_temporal_spectrum import _area_weights
 
     actual = _area_weights(np.array([-60.0, 0.0, 60.0]))
 
@@ -49,7 +49,7 @@ def test_area_weights_are_normalized_cosine_latitude() -> None:
 
 def test_weighted_spatial_mean_matches_known_field() -> None:
     r'''Token activations reduce with supplied spatial weights.'''
-    from scripts.sae_temporal_spectrum import _weighted_spatial_mean
+    from evaluation.sae.sae_temporal_spectrum import _weighted_spatial_mean
 
     values = np.array(
         [[[1.0, 2.0], [3.0, 4.0], [5.0, 8.0]]]
@@ -75,7 +75,7 @@ def test_cache_metadata_rejects_bad_times(
         message: str,
 ) -> None:
     r'''Bad timestamp sequences fail before encoding.'''
-    from scripts.sae_temporal_spectrum import _validate_cache_metadata
+    from evaluation.sae.sae_temporal_spectrum import _validate_cache_metadata
 
     with pytest.raises(ValueError, match=message):
         _validate_cache_metadata(
@@ -85,7 +85,7 @@ def test_cache_metadata_rejects_bad_times(
 
 def test_cache_metadata_rejects_width_mismatch() -> None:
     r'''Cache input width must agree with the trained SAE.'''
-    from scripts.sae_temporal_spectrum import _validate_cache_metadata
+    from evaluation.sae.sae_temporal_spectrum import _validate_cache_metadata
 
     with pytest.raises(ValueError, match="n_input"):
         _validate_cache_metadata(
@@ -116,7 +116,7 @@ def test_encode_writes_only_weighted_series(
         tmp_path: Path,
 ) -> None:
     r'''Streaming writes feature-by-time float32 output.'''
-    from scripts.sae_temporal_spectrum import (
+    from evaluation.sae.sae_temporal_spectrum import (
         _encode_area_weighted_series,
     )
 
@@ -152,7 +152,7 @@ def test_existing_output_requires_overwrite(
         tmp_path: Path,
 ) -> None:
     r'''A completed artifact prevents accidental replacement.'''
-    from scripts.sae_temporal_spectrum import (
+    from evaluation.sae.sae_temporal_spectrum import (
         _output_paths,
         _refuse_existing_outputs,
     )
@@ -175,7 +175,7 @@ def test_existing_output_requires_overwrite(
 def test_load_sae_rebuilds_checkpoint(tmp_path: Path) -> None:
     r'''Checkpoint loading restores dimensions and frozen eval mode.'''
     from MyModel.interpret import TopKSAE
-    from scripts.sae_temporal_spectrum import _load_sae
+    from evaluation.sae.sae_temporal_spectrum import _load_sae
 
     source = TopKSAE(
         n_input=2,
@@ -216,7 +216,7 @@ def _cosine(period_days: float, n_samples: int) -> np.ndarray:
 
 def test_four_synthetic_periods_are_recovered() -> None:
     r'''Dominant bins recover the four physical scales.'''
-    from scripts.sae_temporal_spectrum import (
+    from evaluation.sae.sae_temporal_spectrum import (
         _compute_normalized_spectra,
     )
 
@@ -248,7 +248,7 @@ def test_four_synthetic_periods_are_recovered() -> None:
 
 def test_full_resolvable_spectrum_sums_to_one() -> None:
     r'''All positive-frequency power is normalized per feature.'''
-    from scripts.sae_temporal_spectrum import (
+    from evaluation.sae.sae_temporal_spectrum import (
         _compute_normalized_spectra,
     )
 
@@ -269,7 +269,7 @@ def test_full_resolvable_spectrum_sums_to_one() -> None:
 
 def test_constant_feature_is_excluded() -> None:
     r'''A constant feature receives no artificial spectrum.'''
-    from scripts.sae_temporal_spectrum import (
+    from evaluation.sae.sae_temporal_spectrum import (
         _compute_normalized_spectra,
     )
 
@@ -289,7 +289,7 @@ def test_constant_feature_is_excluded() -> None:
 
 def test_annual_feature_selects_annual_target() -> None:
     r'''An annual signal ranks the annual named band first.'''
-    from scripts.sae_temporal_spectrum import (
+    from evaluation.sae.sae_temporal_spectrum import (
         _compute_normalized_spectra,
         _score_features,
     )
@@ -322,7 +322,7 @@ def test_annual_feature_selects_annual_target() -> None:
 
 def test_unresolvable_period_limit_raises() -> None:
     r'''The interval cannot extend beyond physical resolution.'''
-    from scripts.sae_temporal_spectrum import (
+    from evaluation.sae.sae_temporal_spectrum import (
         _validate_period_limits,
     )
 
@@ -338,7 +338,7 @@ def test_unresolvable_period_limit_raises() -> None:
 
 def test_nonfinite_series_is_rejected() -> None:
     r'''A non-finite activation series aborts spectral analysis.'''
-    from scripts.sae_temporal_spectrum import (
+    from evaluation.sae.sae_temporal_spectrum import (
         _compute_normalized_spectra,
     )
 
@@ -357,7 +357,7 @@ def test_nonfinite_series_is_rejected() -> None:
 
 def _small_spectrum_result() -> object:
     r'''Return two valid spectra and one excluded feature.'''
-    from scripts.sae_temporal_spectrum import SpectrumResult
+    from evaluation.sae.sae_temporal_spectrum import SpectrumResult
 
     frequency = np.array([2.0, 1.0, 0.01, 0.005, 0.0025])
     power = np.array(
@@ -379,7 +379,7 @@ def _small_spectrum_result() -> object:
 
 def test_population_quantiles_exclude_invalid_rows() -> None:
     r'''Quartiles are ordered and use only valid features.'''
-    from scripts.sae_temporal_spectrum import (
+    from evaluation.sae.sae_temporal_spectrum import (
         _population_quantiles,
     )
 
@@ -393,7 +393,7 @@ def test_population_quantiles_exclude_invalid_rows() -> None:
 
 def test_output_validation_rejects_reversed_quantiles() -> None:
     r'''Invalid population ordering cannot be finalized.'''
-    from scripts.sae_temporal_spectrum import (
+    from evaluation.sae.sae_temporal_spectrum import (
         _population_quantiles,
         _validate_spectrum_outputs,
     )
@@ -408,7 +408,7 @@ def test_output_validation_rejects_reversed_quantiles() -> None:
 
 def test_summary_records_excluded_features(tmp_path: Path) -> None:
     r'''NPZ records validity and fixed analysis definitions.'''
-    from scripts.sae_temporal_spectrum import (
+    from evaluation.sae.sae_temporal_spectrum import (
         _population_quantiles,
         _write_summary_npz,
     )
@@ -450,7 +450,7 @@ def test_score_csv_has_fixed_columns_and_excluded_row(
         tmp_path: Path,
 ) -> None:
     r'''CSV is flat, ordered, and retains invalid features.'''
-    from scripts.sae_temporal_spectrum import _write_scores_csv
+    from evaluation.sae.sae_temporal_spectrum import _write_scores_csv
 
     rows = [
         {
@@ -495,7 +495,7 @@ def test_score_csv_has_fixed_columns_and_excluded_row(
 
 def test_plot_writes_png_only(tmp_path: Path) -> None:
     r'''Renderer writes a readable PNG and no vector side product.'''
-    from scripts.sae_temporal_spectrum import (
+    from evaluation.sae.sae_temporal_spectrum import (
         _plot_population_spectrum,
         _population_quantiles,
     )
@@ -534,7 +534,7 @@ def test_plot_uses_configured_period_boundaries(
     r'''Axes include the physical Nyquist and configured upper limit.'''
     import matplotlib.axes
 
-    from scripts.sae_temporal_spectrum import (
+    from evaluation.sae.sae_temporal_spectrum import (
         _plot_population_spectrum,
         _population_quantiles,
     )
@@ -579,7 +579,7 @@ def test_plot_uses_configured_period_boundaries(
 
 def test_missing_source_path_fails_first(tmp_path: Path) -> None:
     r'''Missing cache, metadata, or checkpoint fails preflight.'''
-    from scripts.sae_temporal_spectrum import (
+    from evaluation.sae.sae_temporal_spectrum import (
         _validate_source_paths,
     )
 
@@ -596,7 +596,7 @@ def test_spectrum_task_writes_exact_output_set(
         monkeypatch: pytest.MonkeyPatch,
 ) -> None:
     r'''Tiny end-to-end run writes the four approved artifacts.'''
-    from scripts.sae_temporal_spectrum import spectrum_task
+    from evaluation.sae.sae_temporal_spectrum import spectrum_task
 
     cache = np.zeros((400, 2, 2), dtype=np.float16)
     cache[:, :, 0] = _cosine(1.0, 400)[:, None]
@@ -613,7 +613,7 @@ def test_spectrum_task_writes_exact_output_set(
     )
     sae_path.touch()
     monkeypatch.setattr(
-        "scripts.sae_temporal_spectrum._load_sae",
+        "evaluation.sae.sae_temporal_spectrum._load_sae",
         lambda path, device: IdentityFeatureSAE(),
     )
     cfg = OmegaConf.create(

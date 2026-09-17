@@ -22,7 +22,7 @@ def test_spatial_map_config_targets_main_sae_and_one_png() -> None:
             config_dir=str(PROJECT_ROOT / "configs"),
             version_base=None,
     ):
-        cfg = compose(config_name="sae_spatial_maps")
+        cfg = compose(config_name="sae/sae_spatial_maps")
 
     assert cfg.layer_index == 7
     assert cfg.atlas_path.endswith("dict_m4096_k32/atlas/atlas.npz")
@@ -37,7 +37,7 @@ def test_spatial_map_config_targets_main_sae_and_one_png() -> None:
 
 def test_total_scores_equal_explicit_time_token_sum() -> None:
     r'''Atlas means recover total activation after multiplying by time.'''
-    from scripts.plot_sae_spatial_maps import _total_activation_scores
+    from evaluation.sae.plot_sae_spatial_maps import _total_activation_scores
 
     activations = np.array(
         [
@@ -61,7 +61,7 @@ def test_total_scores_equal_explicit_time_token_sum() -> None:
 
 def test_ranking_uses_total_sum_not_cosine_area_weight() -> None:
     r'''Large polar totals win even when cosine weighting would not.'''
-    from scripts.plot_sae_spatial_maps import (
+    from evaluation.sae.plot_sae_spatial_maps import (
         _top_feature_indices,
         _total_activation_scores,
     )
@@ -86,7 +86,7 @@ def test_ranking_uses_total_sum_not_cosine_area_weight() -> None:
 
 def test_top_indices_match_requested_descending_argsort() -> None:
     r'''Selection follows argsort(scores)[-top_n:][::-1].'''
-    from scripts.plot_sae_spatial_maps import _top_feature_indices
+    from evaluation.sae.plot_sae_spatial_maps import _top_feature_indices
 
     scores = np.array([2.0, 9.0, 4.0, 7.0])
 
@@ -111,7 +111,7 @@ def test_score_inputs_reject_invalid_values(
         message: str,
 ) -> None:
     r'''Invalid atlas maps never enter feature ranking.'''
-    from scripts.plot_sae_spatial_maps import _total_activation_scores
+    from evaluation.sae.plot_sae_spatial_maps import _total_activation_scores
 
     with pytest.raises(ValueError, match=message):
         _total_activation_scores(geo_mean, n_snapshots)
@@ -119,7 +119,7 @@ def test_score_inputs_reject_invalid_values(
 
 def test_token_coordinates_restore_longitude_major_grid() -> None:
     r'''Latitude varies fastest in the flattened token sequence.'''
-    from scripts.plot_sae_spatial_maps import (
+    from evaluation.sae.plot_sae_spatial_maps import (
         _grid_coordinates,
         _panel_field,
     )
@@ -136,7 +136,7 @@ def test_token_coordinates_restore_longitude_major_grid() -> None:
 
 def test_panel_style_masks_zero_and_uses_own_linear_maximum() -> None:
     r'''Each feature has a zero-to-own-maximum linear color range.'''
-    from scripts.plot_sae_spatial_maps import _panel_style
+    from evaluation.sae.plot_sae_spatial_maps import _panel_style
 
     field_a = np.array([[0.0, 2.0], [1.0, 4.0]])
     field_b = np.array([[0.0, 20.0], [10.0, 40.0]])
@@ -183,7 +183,7 @@ def test_grid_coordinates_reject_bad_metadata(
         message: str,
 ) -> None:
     r'''Coordinates must match atlas token ordering exactly.'''
-    from scripts.plot_sae_spatial_maps import _grid_coordinates
+    from evaluation.sae.plot_sae_spatial_maps import _grid_coordinates
 
     with pytest.raises(ValueError, match=message):
         _grid_coordinates(
@@ -195,7 +195,7 @@ def test_render_has_twenty_map_axes_and_no_colorbar(monkeypatch) -> None:
     r'''The figure is exactly a 4-column by 5-row map grid.'''
     import matplotlib.pyplot as plt
     from cartopy.mpl.geoaxes import GeoAxes
-    from scripts.plot_sae_spatial_maps import _render_feature_maps
+    from evaluation.sae.plot_sae_spatial_maps import _render_feature_maps
 
     monkeypatch.setattr(
         GeoAxes,
@@ -259,7 +259,7 @@ def test_spatial_maps_task_writes_only_png(
     r'''A valid atlas produces the single configured PNG.'''
     from cartopy.mpl.geoaxes import GeoAxes
     from omegaconf import OmegaConf
-    from scripts.plot_sae_spatial_maps import spatial_maps_task
+    from evaluation.sae.plot_sae_spatial_maps import spatial_maps_task
 
     monkeypatch.setattr(
         GeoAxes,
@@ -301,7 +301,7 @@ def test_spatial_maps_task_writes_only_png(
 
 def test_existing_png_requires_explicit_overwrite(tmp_path: Path) -> None:
     r'''A completed figure cannot be replaced accidentally.'''
-    from scripts.plot_sae_spatial_maps import _output_path
+    from evaluation.sae.plot_sae_spatial_maps import _output_path
 
     output = tmp_path / "maps.png"
     output.touch()
@@ -312,7 +312,7 @@ def test_existing_png_requires_explicit_overwrite(tmp_path: Path) -> None:
 
 def test_output_rejects_non_png_extension(tmp_path: Path) -> None:
     r'''The workflow cannot emit an unapproved figure format.'''
-    from scripts.plot_sae_spatial_maps import _output_path
+    from evaluation.sae.plot_sae_spatial_maps import _output_path
 
     with pytest.raises(ValueError, match="PNG"):
         _output_path(tmp_path, "maps.pdf", overwrite=False)

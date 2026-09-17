@@ -219,7 +219,7 @@ def test_sae_cache_uses_flow_inference_checkpoint_contract() -> None:
 
 
 def test_sae_forecast_uses_flow_runtime() -> None:
-    from scripts import forecast_sae
+    from evaluation.sae import forecast_sae
 
     assert forecast_sae.load_forecast_model.__module__.startswith(
         "flow_forecast"

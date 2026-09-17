@@ -2,6 +2,8 @@
 r'''Regression tests for the reorganized SAE workflow.'''
 
 from pathlib import Path
+import subprocess
+import sys
 
 from hydra import compose, initialize_config_dir
 import pytest
@@ -87,3 +89,49 @@ def test_training_launchers_use_interpret_modules(
     source = (PROJECT_ROOT / "scripts" / launcher).read_text()
     assert new_module in source
     assert old_module not in source
+
+
+EVALUATION_WORKFLOW_MODULES = (
+    "feature_atlas",
+    "sae_temporal_spectrum",
+    "plot_sae_spatial_maps",
+    "forecast_sae",
+)
+
+
+def test_post_training_modules_live_only_in_evaluation_package() -> None:
+    for name in EVALUATION_WORKFLOW_MODULES:
+        assert (PROJECT_ROOT / "evaluation" / "sae" / f"{name}.py").is_file()
+        assert not (PROJECT_ROOT / "scripts" / f"{name}.py").exists()
+    assert (PROJECT_ROOT / "evaluation" / "sae" / "__init__.py").is_file()
+
+
+@pytest.mark.parametrize(
+    ("launcher", "new_module", "old_module"),
+    [
+        ("run_feature_atlas_tmux.sh", "evaluation.sae.feature_atlas", "scripts.feature_atlas"),
+        ("run_forecast_sae_tmux.sh", "evaluation.sae.forecast_sae", "scripts.forecast_sae"),
+    ],
+)
+def test_evaluation_launchers_use_evaluation_modules(
+        launcher: str,
+        new_module: str,
+        old_module: str,
+) -> None:
+    source = (PROJECT_ROOT / "scripts" / launcher).read_text()
+    assert new_module in source
+    assert old_module not in source
+
+
+@pytest.mark.parametrize("module_name", EVALUATION_WORKFLOW_MODULES)
+def test_evaluation_module_help_uses_workspace_configs(module_name: str) -> None:
+    result = subprocess.run(
+        [sys.executable, "-m", f"evaluation.sae.{module_name}", "--help"],
+        cwd=PROJECT_ROOT,
+        capture_output=True,
+        text=True,
+        timeout=60,
+        check=False,
+    )
+    assert result.returncode == 0, result.stderr
+    assert "layer_index: 7" in result.stdout
