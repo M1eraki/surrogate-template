@@ -1,3 +1,4 @@
+# @package _global_
 # Stage 3 of the SAE workflow: build a per-feature atlas.
 #
 # Reads the trained dictionary and the activation cache; the model
@@ -5,7 +6,7 @@
 # activations.
 
 defaults:
-  - hydra: default
+  - /hydra: default
   - _self_
 
 layer_index: 7

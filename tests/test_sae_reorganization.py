@@ -1,0 +1,64 @@
+# -*- coding: utf-8 -*-
+r'''Regression tests for the reorganized SAE workflow.'''
+
+from pathlib import Path
+
+from hydra import compose, initialize_config_dir
+import pytest
+
+
+PROJECT_ROOT = Path(__file__).resolve().parents[1]
+CONFIG_NAMES = (
+    "sae_cache",
+    "sae_train",
+    "sae_atlas",
+    "sae_spectrum",
+    "sae_spatial_maps",
+    "forecast_sae",
+)
+
+
+def test_sae_configs_live_only_in_nested_directory() -> None:
+    for name in CONFIG_NAMES:
+        assert (PROJECT_ROOT / "configs" / "sae" / f"{name}.yaml").is_file()
+        assert not (PROJECT_ROOT / "configs" / f"{name}.yaml").exists()
+
+
+@pytest.mark.parametrize(
+    ("config_name", "root_key"),
+    [
+        ("sae/sae_cache", "layer_index"),
+        ("sae/sae_train", "layer_index"),
+        ("sae/sae_atlas", "layer_index"),
+        ("sae/sae_spectrum", "layer_index"),
+        ("sae/sae_spatial_maps", "layer_index"),
+        ("sae/forecast_sae", "forecast_module"),
+    ],
+)
+def test_nested_sae_configs_compose_at_global_package(
+    config_name: str,
+    root_key: str,
+) -> None:
+    with initialize_config_dir(
+            config_dir=str(PROJECT_ROOT / "configs"),
+            version_base=None,
+    ):
+        cfg = compose(config_name=config_name)
+    assert root_key in cfg
+
+
+def test_nested_sae_config_interpolations_match_original_contract() -> None:
+    with initialize_config_dir(
+            config_dir=str(PROJECT_ROOT / "configs"),
+            version_base=None,
+    ):
+        train_cfg = compose(config_name="sae/sae_train")
+        spectrum_cfg = compose(config_name="sae/sae_spectrum")
+        spatial_cfg = compose(config_name="sae/sae_spatial_maps")
+        forecast_cfg = compose(config_name="sae/forecast_sae")
+
+    assert train_cfg.cache_path == "data/sae/layer7/train.npy"
+    assert train_cfg.out_dir == "data/sae/layer7/dict_m4096_k32"
+    assert spectrum_cfg.sae_path.endswith("dict_m4096_k32/sae.pt")
+    assert spatial_cfg.atlas_path.endswith("dict_m4096_k32/atlas/atlas.npz")
+    assert forecast_cfg.sae.sae_path.endswith("dict_m4096_k32/sae.pt")

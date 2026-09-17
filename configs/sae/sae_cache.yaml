@@ -1,3 +1,4 @@
+# @package _global_
 # Stage 1 of the SAE workflow: cache residual-stream activations.
 #
 # Reuses the same data / pipeline / network config groups as training
@@ -5,14 +6,14 @@
 # preprocessing the network was trained with.
 
 defaults:
-  - hydra: default
-  - data: null
-  - pre_pipeline: null
-  - post_pipeline: null
-  - network: null
-  - inference_module: null
+  - /hydra: default
+  - /data: null
+  - /pre_pipeline: null
+  - /post_pipeline: null
+  - /network: null
+  - /inference_module: null
   - _self_
-  - optional experiments: null
+  - optional /experiments: null
 
 # Which block to probe. Blocks are zero-indexed, so 7 is block 8 of
 # 16: the middle of the processor. Earlier blocks are close to a

@@ -1,3 +1,4 @@
+# @package _global_
 # Forecast with a sparse autoencoder spliced into the transformer.
 #
 # Extends forecast.yaml unchanged and adds only the `sae` section, so
@@ -7,7 +8,7 @@
 # det_forecast_001 so the two output stores line up.
 
 defaults:
-  - forecast
+  - /forecast
   - _self_
 
 sae:
