@@ -98,6 +98,20 @@ EVALUATION_WORKFLOW_MODULES = (
     "forecast_sae",
 )
 
+STANDALONE_EVALUATION_MODULES = (
+    "eval_sae_forecast_fidelity",
+    "plot_sae_atlas_comparison",
+    "plot_sae_feature_frequency",
+    "plot_sae_feature_maps",
+    "plot_sae_forecast_fidelity",
+    "plot_sae_reconstruction",
+    "plot_sae_timescales",
+)
+PLOTTING_MODULES = tuple(
+    name for name in STANDALONE_EVALUATION_MODULES
+    if name.startswith("plot_")
+)
+
 
 def test_post_training_modules_live_only_in_evaluation_package() -> None:
     for name in EVALUATION_WORKFLOW_MODULES:
@@ -135,3 +149,46 @@ def test_evaluation_module_help_uses_workspace_configs(module_name: str) -> None
     )
     assert result.returncode == 0, result.stderr
     assert "layer_index: 7" in result.stdout
+
+
+def test_existing_sae_evaluations_live_only_in_sae_subdirectory() -> None:
+    for name in STANDALONE_EVALUATION_MODULES:
+        assert (PROJECT_ROOT / "evaluation" / "sae" / f"{name}.py").is_file()
+        assert not (PROJECT_ROOT / "evaluation" / f"{name}.py").exists()
+
+
+@pytest.mark.parametrize("module_name", STANDALONE_EVALUATION_MODULES)
+def test_evaluation_scripts_derive_repo_root_without_resolving_symlink(
+        module_name: str,
+) -> None:
+    source = (
+        PROJECT_ROOT / "evaluation" / "sae" / f"{module_name}.py"
+    ).read_text()
+    assert "SCRIPT_DIR = Path(__file__).absolute().parent" in source
+    assert "EVALUATION_DIR = SCRIPT_DIR.parent" in source
+    assert "REPO_ROOT = EVALUATION_DIR.parent" in source
+    assert "Path(__file__).resolve()" not in source
+
+
+@pytest.mark.parametrize("module_name", PLOTTING_MODULES)
+def test_plot_defaults_remain_in_parent_evaluation_directory(
+        module_name: str,
+) -> None:
+    source = (
+        PROJECT_ROOT / "evaluation" / "sae" / f"{module_name}.py"
+    ).read_text()
+    output_start = source.index("OUTPUT_PATH = Path(")
+    output_end = source.index("\n\n", output_start)
+    output_block = source[output_start:output_end]
+    assert "EVALUATION_DIR" in output_block
+    assert "SCRIPT_DIR" not in output_block
+
+
+def test_fidelity_evaluation_imports_parent_metrics_module() -> None:
+    source = (
+        PROJECT_ROOT
+        / "evaluation"
+        / "sae"
+        / "eval_sae_forecast_fidelity.py"
+    ).read_text()
+    assert "sys.path.insert(0, str(EVALUATION_DIR))" in source
