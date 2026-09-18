@@ -95,8 +95,8 @@ Total: 889 passed.
 - `flow-train experiments=same_arch_det_train --help`: passed
 - `mymodel-forecast --help`: passed
 - `mymodel-forecast-trusted --help`: passed
-- `python -m scripts.cache_activations --help`: passed
-- `python -m scripts.forecast_sae --help`: passed
+- `python -m MyModel.interpret.cache_activations --help`: passed
+- `python -m evaluation.sae.forecast_sae --help`: passed
 - all tracked shell launchers pass `bash -n`
 - all 10 forecast experiment YAML files compose
 - 4 self-contained forecast configs resolve fully:
