@@ -192,3 +192,23 @@ def test_fidelity_evaluation_imports_parent_metrics_module() -> None:
         / "eval_sae_forecast_fidelity.py"
     ).read_text()
     assert "sys.path.insert(0, str(EVALUATION_DIR))" in source
+
+
+def test_standalone_evaluation_usage_uses_package_modules() -> None:
+    sources = {
+        name: (
+            PROJECT_ROOT / "evaluation" / "sae" / f"{name}.py"
+        ).read_text()
+        for name in STANDALONE_EVALUATION_MODULES
+    }
+    all_source = "\n".join(sources.values())
+    recovery_source = sources["plot_sae_forecast_fidelity"]
+
+    assert (
+        "python -m evaluation.sae.eval_sae_forecast_fidelity with "
+        in recovery_source
+    )
+
+    for name, source in sources.items():
+        assert f"python -m evaluation.sae.{name}" in source
+        assert f"evaluation/{name}.py" not in all_source
