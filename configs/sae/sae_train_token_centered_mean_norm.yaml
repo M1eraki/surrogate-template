@@ -1,0 +1,11 @@
+# @package _global_
+# Train only from the isolated token_centered_mean_norm activation cache.
+# The base sae_train configuration and existing experiment directories remain
+# unchanged.
+
+defaults:
+  - sae_train
+  - _self_
+
+cache_dir: data/sae/layer${layer_index}_token_centered_mean_norm
+exp_name: "sae_l${layer_index}_m${sae.n_dict}_k${sae.k}_token_centered_mean_norm"

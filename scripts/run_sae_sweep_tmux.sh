@@ -26,6 +26,15 @@
 #   # pin a GPU and a different layer
 #   LAYER_INDEX=3 CUDA_DEVICES=1 SESSION_NAME=sweep-l3 \
 #       scripts/run_sae_sweep_tmux.sh
+#
+#   # retrain every point, replacing existing dictionaries (e.g. after
+#   # changing the training recipe)
+#   OVERWRITE=1 scripts/run_sae_sweep_tmux.sh
+#
+# With OVERWRITE=1 nothing is skipped, so restarting after a crash
+# retrains the points that had already finished. Each sae.pt is only
+# replaced when its run completes; history.json and the Hydra record
+# in data/sae/runs/ are replaced by the new run.
 
 set -euo pipefail
 
@@ -42,6 +51,7 @@ LAYER_INDEX="${LAYER_INDEX:-7}"
 SWEEP_M="${SWEEP_M:-2048 4096 8192}"
 SWEEP_K="${SWEEP_K:-16 32 64}"
 CACHE_DIR="${CACHE_DIR:-data/sae/layer${LAYER_INDEX}}"
+OVERWRITE="${OVERWRITE:-0}"
 TIMESTAMP="$(date +%Y%m%d_%H%M%S)"
 RUN_NAME="${RUN_NAME:-${SESSION_NAME}_${TIMESTAMP}}"
 LOG_FILE="${LOG_ROOT}/${RUN_NAME}.log"
@@ -84,7 +94,7 @@ printf '%s\n' "# sweep m=[${SWEEP_M}] k=[${SWEEP_K}]" >> "${CMD_FILE}"
 for m in ${SWEEP_M}; do
     for k in ${SWEEP_K}; do
         printf '%s\n' \
-            "${PYTHON_BIN} -m MyModel.interpret.train_sae layer_index=${LAYER_INDEX} sae.n_dict=${m} sae.k=${k}" \
+            "${PYTHON_BIN} -m MyModel.interpret.train_sae layer_index=${LAYER_INDEX} cache_dir=${CACHE_DIR} sae.n_dict=${m} sae.k=${k}" \
             >> "${CMD_FILE}"
     done
 done
@@ -108,6 +118,8 @@ echo "[\$(stamp)] Workdir: ${REPO_DIR}" | tee -a "${LOG_FILE}"
 echo "[\$(stamp)] Session: ${SESSION_NAME}" | tee -a "${LOG_FILE}"
 echo "[\$(stamp)] Sweep m: ${SWEEP_M}" | tee -a "${LOG_FILE}"
 echo "[\$(stamp)] Sweep k: ${SWEEP_K}" | tee -a "${LOG_FILE}"
+echo "[\$(stamp)] Cache dir: ${CACHE_DIR}" | tee -a "${LOG_FILE}"
+echo "[\$(stamp)] Overwrite existing: ${OVERWRITE}" | tee -a "${LOG_FILE}"
 
 failed=""
 skipped=""
@@ -116,7 +128,7 @@ done_points=""
 for m in ${SWEEP_M}; do
   for k in ${SWEEP_K}; do
     out_dir="${CACHE_DIR}/dict_m\${m}_k\${k}"
-    if [[ -f "\${out_dir}/sae.pt" ]]; then
+    if [[ "${OVERWRITE}" != "1" && -f "\${out_dir}/sae.pt" ]]; then
       echo "[\$(stamp)] SKIP m=\${m} k=\${k} (\${out_dir}/sae.pt exists)" \\
           | tee -a "${LOG_FILE}"
       skipped="\${skipped} m\${m}k\${k}"
@@ -133,6 +145,7 @@ for m in ${SWEEP_M}; do
 
     if ${PYTHON_BIN} -m MyModel.interpret.train_sae hydra.job.chdir=false \\
         layer_index=${LAYER_INDEX} \\
+        cache_dir=${CACHE_DIR} \\
         sae.n_dict="\${m}" \\
         sae.k="\${k}" \\
         sae.k_aux="\${k_aux}" \\
@@ -159,6 +172,8 @@ printf '%s\n' "${SESSION_NAME}" > "${PID_FILE}"
 echo "Started tmux session: ${SESSION_NAME}"
 echo "Sweep m: ${SWEEP_M}"
 echo "Sweep k: ${SWEEP_K}"
+echo "Cache dir: ${CACHE_DIR}"
+echo "Overwrite existing: ${OVERWRITE}"
 echo "Log file: ${LOG_FILE}"
 echo "Command file: ${CMD_FILE}"
 echo "Attach: tmux attach -t ${SESSION_NAME}"

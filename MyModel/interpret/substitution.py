@@ -25,11 +25,12 @@ calls the network once, hence each step passes through the bottleneck
 
 The autoencoder works in the normalised space the activation cache was
 written in, so the hook maps activations in and out of that space with
-the centring vector and scale stored in the cache metadata.  The
-dictionary checkpoint does not carry these constants: the cache was
-already normalised when the dictionary was trained.
+the centring vector and scale stored in the cache metadata.  Current
+dictionary checkpoints also carry these constants for self-description;
+the metadata remains authoritative because it additionally identifies
+the source model, layer and cache split.
 
-Four modes separate four questions:
+Five modes separate five questions:
 
 * ``reconstruct`` feeds the reconstruction forward -- what the model
   does when its layer is replaced;
@@ -41,6 +42,9 @@ Four modes separate four questions:
   by token -- whether the model degrades because of *what* the
   dictionary gets wrong or merely because of *how much*;
 * ``identity`` does nothing but count calls -- the plumbing check.
+* ``zero`` feeds an all-zero residual stream to the next block -- the
+  full-layer ablation used to put SAE forecast displacement on a
+  meaningful intervention scale.
 
 The in-situ reconstruction error is recorded in total and, when the
 number of forward calls per forecast is given, per autoregressive
@@ -72,7 +76,7 @@ __all__ = [
 ]
 
 
-_MODES = ("reconstruct", "observe", "matched_noise", "identity")
+_MODES = ("reconstruct", "observe", "matched_noise", "identity", "zero")
 
 
 def load_sae_checkpoint(
@@ -121,6 +125,12 @@ def load_sae_checkpoint(
         aux_alpha=float(payload.get("aux_alpha", 0.03125)),
     )
     sae.load_state_dict(payload["state_dict"])
+    # Checkpoints written before normalisation modes were recorded use
+    # the original centred convention.
+    sae.normalisation_mode = str(payload.get(
+        "normalisation_mode", "centered_mean_norm",
+    ))
+    sae.cache_path = str(payload.get("cache_path", ""))
     sae.eval()
     sae.requires_grad_(False)
     return sae
@@ -142,7 +152,8 @@ def load_normalisation(
     Returns
     -------
     Tuple[torch.Tensor, float, dict]
-        Centring vector, scale, and the remaining scalar metadata
+        Global centring vector or token-conditioned centring matrix,
+        scale, and the remaining scalar metadata
         (``layer_index``, ``ckpt_path``, ``load_ema`` when present)
         for consistency checks.
 
@@ -167,7 +178,13 @@ def load_normalisation(
     mean = torch.as_tensor(metadata["mean"], dtype=torch.float32)
     scale = float(metadata["scale"])
     info = {}
-    for key in ("layer_index", "ckpt_path", "load_ema", "split"):
+    for key in (
+        "layer_index",
+        "ckpt_path",
+        "load_ema",
+        "split",
+        "normalisation_mode",
+    ):
         if key in metadata.files:
             value = metadata[key]
             info[key] = value.item() if value.ndim == 0 else value
@@ -190,7 +207,8 @@ class SAESubstitution:
         Trained dictionary, already on the network's device.
     mean : torch.Tensor
         Centring vector of the normalised activation space, shaped
-        ``(n_input,)``.
+        ``(n_input,)``, or token-conditioned mean shaped
+        ``(n_tokens, n_input)``.
     scale : float
         Scale of the normalised activation space.
     layer_index : int, optional, default = 7
@@ -202,7 +220,8 @@ class SAESubstitution:
         original output plus random noise with the reconstruction
         error's per-token norm.  ``"identity"`` passes the output on
         without reconstructing; a run in this mode must reproduce the
-        original forecast exactly.
+        original forecast exactly.  ``"zero"`` replaces the complete
+        block output by zeros without running the SAE.
     steps_per_forecast : int, optional, default = None
         Forward calls per forecast.  When given, call ``i`` is
         attributed to autoregressive step ``i % steps_per_forecast``,
@@ -322,10 +341,16 @@ class SAESubstitution:
         if not float(scale) > 0.0:
             raise ValueError(f"scale must be positive, got {scale}.")
         shape = tuple(torch.as_tensor(mean).shape)
-        if shape != (sae.n_input,):
+        valid_vector = shape == (sae.n_input,)
+        valid_token_mean = (
+            len(shape) == 2
+            and shape[0] > 0
+            and shape[1] == sae.n_input
+        )
+        if not (valid_vector or valid_token_mean):
             raise ValueError(
-                f"mean has shape {shape}, expected ({sae.n_input},) "
-                "to match the dictionary."
+                f"mean has shape {shape}; expected ({sae.n_input},) or "
+                f"(n_tokens, {sae.n_input}) to match the dictionary."
             )
         if steps_per_forecast is not None and int(
             steps_per_forecast
@@ -363,10 +388,21 @@ class SAESubstitution:
                 f"{hidden.shape[-1]} but the dictionary expects "
                 f"{self.sae.n_input}."
             )
-        flat = hidden.reshape(-1, hidden.shape[-1]).float()
-        mean = self.mean.to(flat.device)
-        # The dictionary was fitted in the normalised cache space.
-        normalised = (flat - mean) * self.scale
+        hidden_float = hidden.float()
+        mean = self.mean.to(hidden_float.device)
+        if mean.ndim == 2 and (
+            hidden_float.ndim < 2
+            or tuple(hidden_float.shape[-2:]) != tuple(mean.shape)
+        ):
+            raise ValueError(
+                "A token-conditioned mean must match the hidden token and "
+                f"feature axes; got mean {tuple(mean.shape)} and hidden "
+                f"{tuple(hidden_float.shape)}."
+            )
+        # Keep the token axis intact while subtracting a position-dependent
+        # mean. Only normalised vectors are flattened for the shared SAE.
+        normalised_full = (hidden_float - mean) * self.scale
+        normalised = normalised_full.reshape(-1, hidden.shape[-1])
         recon, _, _ = self.sae(normalised)
 
         slot = self._current_slot
@@ -374,10 +410,11 @@ class SAESubstitution:
             (normalised - recon).pow(2).sum()
         )
         self._signal[slot] += float(normalised.pow(2).sum())
-        self._vectors[slot] += int(flat.shape[0])
+        self._vectors[slot] += int(normalised.shape[0])
 
-        restored = recon / self.scale + mean
-        return restored.reshape(hidden.shape).to(hidden.dtype)
+        recon_full = recon.reshape(hidden.shape)
+        restored = recon_full / self.scale + mean
+        return restored.to(hidden.dtype)
 
     def matched_noise(
             self,
@@ -451,6 +488,8 @@ class SAESubstitution:
         self.n_calls += 1
         if self.mode == "identity":
             return output
+        if self.mode == "zero":
+            return torch.zeros_like(output)
         reconstruction = self.reconstruct(output)
         if self.mode == "observe":
             return output

@@ -1,0 +1,10 @@
+# @package _global_
+# Isolated cache preset for the position-dependent training mean.
+# The base sae_cache configuration remains centered_mean_norm.
+
+defaults:
+  - sae_cache
+  - _self_
+
+normalisation_mode: token_centered_mean_norm
+out_dir: data/sae/layer${layer_index}_token_centered_mean_norm

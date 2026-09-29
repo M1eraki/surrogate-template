@@ -36,8 +36,12 @@ output_names:
   summary: spectrum_summary.npz
   figure: figure_sae_timescales.png
 
-figure_width_mm: 89.0
-figure_height_mm: 65.0
+# The canvas grows with the text, but by less: what the reader sees is
+# points per millimetre. 89 mm was one journal column with 7 pt type;
+# at 12 pt this keeps the type about a quarter larger relative to the
+# frame while leaving the rotated period labels room to stand clear.
+figure_width_mm: 120.0
+figure_height_mm: 85.0
 figure_dpi: 600
 overwrite: false
 device: null

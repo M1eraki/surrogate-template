@@ -15,6 +15,7 @@ cache_dir: data/sae/layer${layer_index}
 
 cache_path: ${cache_dir}/train.npy
 val_cache_path: ${cache_dir}/val.npy
+cache_meta_path: ${cache_dir}/train_meta.npz
 out_dir: ${cache_dir}/dict_m${sae.n_dict}_k${sae.k}
 
 # Read the whole *training* cache into RAM. Strongly preferred when
@@ -55,10 +56,12 @@ weight_decay: 0.0
 grad_clip: 1.0      # max global grad norm; null disables clipping
 
 # --- Learning-rate schedule --------------------------------------
-# Linear warmup, then linear decay towards final_lr_fraction * lr.
+# Linear warmup from lr/warmup_steps to lr, then cosine decay from lr
+# to min_lr, reached at the last step. min_lr is absolute, so the
+# sweep's per-size lr overrides all decay to the same floor.
 total_steps: 50000  # ~13 passes over a 3e7-vector cache at bs 8192
-warmup_steps: 1000
-final_lr_fraction: 0.0
+warmup_steps: 5000
+min_lr: 1.0e-6
 
 # --- Dead-latent bookkeeping -------------------------------------
 # Steps without firing after which an atom counts as dead. At batch

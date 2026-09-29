@@ -86,6 +86,20 @@ class TestSubstitutionFunctional:
 
         torch.testing.assert_close(actual, expected)
 
+    def test_zero_mode_replaces_selected_block_output_with_zeros(self) -> None:
+        r'''Zero mode removes the complete residual stream after the block.'''
+        network = _build_network()
+        inputs = _make_input()
+        hidden_before_selected = network.blocks[0](inputs)
+        expected = network.blocks[2](torch.zeros_like(hidden_before_selected))
+
+        with SAESubstitution(
+            network, _build_sae(), torch.zeros(4), 1.0, 1, mode="zero"
+        ):
+            actual = _run_blocks(network, inputs)
+
+        torch.testing.assert_close(actual, expected)
+
     def test_reconstruct_mode_feeds_reconstruction_forward(
             self,
     ) -> None:
@@ -208,6 +222,8 @@ class TestSubstitutionUnittest:
                 "k": sae.k,
                 "k_aux": sae.k_aux,
                 "aux_alpha": sae.aux_alpha,
+                "normalisation_mode": "uncentered_rms",
+                "cache_path": "data/new/train.npy",
             },
             path,
         )
@@ -217,6 +233,8 @@ class TestSubstitutionUnittest:
         torch.testing.assert_close(loaded.w_dec, sae.w_dec)
         assert not loaded.training
         assert not loaded.w_dec.requires_grad
+        assert loaded.normalisation_mode == "uncentered_rms"
+        assert loaded.cache_path == "data/new/train.npy"
 
     def test_load_sae_checkpoint_defaults_optional_fields(
             self,
@@ -236,6 +254,7 @@ class TestSubstitutionUnittest:
         loaded = load_sae_checkpoint(str(path))
 
         assert loaded.k_aux == 1
+        assert loaded.normalisation_mode == "centered_mean_norm"
 
     def test_load_normalisation_reads_metadata(
             self,
@@ -249,6 +268,7 @@ class TestSubstitutionUnittest:
             scale=np.float64(2.5),
             layer_index=np.int64(7),
             ckpt_path="data/models/x/best.ckpt",
+            normalisation_mode=np.asarray("uncentered_rms"),
         )
 
         mean, scale, info = load_normalisation(str(path))
@@ -257,6 +277,7 @@ class TestSubstitutionUnittest:
         assert scale == pytest.approx(2.5)
         assert info["layer_index"] == 7
         assert info["ckpt_path"] == "data/models/x/best.ckpt"
+        assert info["normalisation_mode"] == "uncentered_rms"
 
     def test_explained_variance_matches_manual(self) -> None:
         r'''In-situ explained variance equals the direct formula.'''
@@ -486,3 +507,59 @@ class TestSubstitutionEdgeCases:
         _, _, info = load_normalisation(str(path))
 
         assert info == {}
+
+
+def test_load_checkpoint_with_token_conditioned_mean(
+        tmp_path: pathlib.Path,
+) -> None:
+    sae = _build_sae()
+    token_mean = torch.arange(5 * 4, dtype=torch.float32).reshape(5, 4)
+    sae.act_mean = token_mean.clone()
+    path = tmp_path / "token_sae.pt"
+    torch.save(
+        {
+            "state_dict": sae.state_dict(),
+            "n_input": sae.n_input,
+            "n_dict": sae.n_dict,
+            "k": sae.k,
+            "k_aux": sae.k_aux,
+            "aux_alpha": sae.aux_alpha,
+            "normalisation_mode": "token_centered_mean_norm",
+        },
+        path,
+    )
+
+    loaded = load_sae_checkpoint(str(path))
+
+    assert loaded.act_mean.shape == (5, 4)
+    torch.testing.assert_close(loaded.act_mean, token_mean)
+    assert loaded.normalisation_mode == "token_centered_mean_norm"
+
+
+def test_substitution_centres_each_token_before_flattening() -> None:
+    network = _build_network()
+    sae = _build_sae()
+    inputs = _make_input(n_tokens=5)
+    mean = torch.arange(5 * 4, dtype=torch.float32).reshape(5, 4) / 10.0
+    scale = 1.7
+    hidden = network.blocks[1](network.blocks[0](inputs))
+    normalised = (hidden - mean.unsqueeze(0)) * scale
+    recon_flat, _, _ = sae(normalised.reshape(-1, 4))
+    replaced = (
+        recon_flat.reshape(hidden.shape) / scale + mean.unsqueeze(0)
+    )
+    expected = network.blocks[2](replaced)
+
+    with SAESubstitution(network, sae, mean, scale, 1):
+        actual = _run_blocks(network, inputs)
+
+    torch.testing.assert_close(actual, expected)
+
+
+def test_substitution_rejects_token_mean_with_wrong_token_count() -> None:
+    substitution = SAESubstitution(
+        _build_network(), _build_sae(), torch.zeros(4, 4), 1.0, 1,
+    )
+
+    with pytest.raises(ValueError, match="token-conditioned mean"):
+        substitution.reconstruct(torch.zeros(2, 5, 4))

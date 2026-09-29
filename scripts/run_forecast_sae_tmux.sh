@@ -33,10 +33,24 @@
 #   # random direction
 #   SAE_MODE=matched_noise INIT_FREQ=24h scripts/run_forecast_sae_tmux.sh
 #
-# The mode and a non-default init frequency are part of the default
-# experiment name. They have to be: io.recreate_store=true deletes an
-# existing store, and without them an observe run would silently
-# overwrite the reconstruct forecast it is meant to be compared with.
+#   # full-layer ablation: after block 8 (zero-based layer index 7),
+#   # pass an all-zero hidden activation to the remaining blocks
+#   SAE_MODE=zero LEAD_TIME=6h N_STORE_FREQ=1 \
+#       EXP_NAME=det_forecast_001_zero_l7_lead6h \
+#       SESSION_NAME=forecast-zero-l7-lead6h \
+#       scripts/run_forecast_sae_tmux.sh
+#
+#   # one substituted step and nothing else: the L1 question the
+#   # dictionary was trained for, at a fortieth of the cost of the
+#   # ten-day rollout
+#   LEAD_TIME=6h N_STORE_FREQ=1 scripts/run_forecast_sae_tmux.sh
+#
+# The mode, a non-default init frequency and a non-default lead time
+# are part of the default experiment name. They have to be:
+# io.recreate_store=true deletes an existing store, and without them an
+# observe run would silently overwrite the reconstruct forecast it is
+# meant to be compared with. N_STORE_FREQ is not in the name, because
+# it only ever accompanies a lead time that already is.
 
 set -euo pipefail
 
@@ -44,8 +58,11 @@ SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 
 SAE_LAYER="${SAE_LAYER:-7}"
 SAE_DICT="${SAE_DICT:-dict_m4096_k32}"
+SAE_CACHE_DIR="${SAE_CACHE_DIR:-data/sae/layer${SAE_LAYER}}"
 SAE_MODE="${SAE_MODE:-reconstruct}"
 INIT_FREQ="${INIT_FREQ:-6h}"
+LEAD_TIME="${LEAD_TIME:-10D}"
+N_STORE_FREQ="${N_STORE_FREQ:-4}"
 
 DEFAULT_EXP="det_forecast_001_sae_l${SAE_LAYER}_${SAE_DICT#dict_}"
 if [[ "${SAE_MODE}" != "reconstruct" ]]; then
@@ -53,6 +70,9 @@ if [[ "${SAE_MODE}" != "reconstruct" ]]; then
 fi
 if [[ "${INIT_FREQ}" != "6h" ]]; then
     DEFAULT_EXP+="_init${INIT_FREQ}"
+fi
+if [[ "${LEAD_TIME}" != "10D" ]]; then
+    DEFAULT_EXP+="_lead${LEAD_TIME}"
 fi
 EXP_NAME="${EXP_NAME:-${DEFAULT_EXP}}"
 
@@ -75,10 +95,10 @@ exec "${SCRIPT_DIR}/run_forecast_tmux.sh" \
     "init_start=${INIT_START}" \
     "init_end=${INIT_END}" \
     "init_freq=${INIT_FREQ}" \
-    lead_time=10D \
+    "lead_time=${LEAD_TIME}" \
     step_freq=6h \
     ensemble_size=1 \
-    n_store_freq=4 \
+    "n_store_freq=${N_STORE_FREQ}" \
     batch_size=16 \
     num_workers=2 \
     trainer.accelerator=gpu \
@@ -87,6 +107,7 @@ exec "${SCRIPT_DIR}/run_forecast_tmux.sh" \
     trainer.precision=32-true \
     io.recreate_store=true \
     "sae.layer_index=${SAE_LAYER}" \
+    "sae.cache_dir=${SAE_CACHE_DIR}" \
     "sae.dict_name=${SAE_DICT}" \
     "sae.mode=${SAE_MODE}" \
     "$@"

@@ -22,6 +22,11 @@ sae_path: ${dict_dir}/sae.pt
 cache_path: ${cache_dir}/train.npy
 meta_path: ${cache_dir}/train_meta.npz
 
+# Optional half-open time interval. For example, calendar year 2020 is
+# start_time=2020-01-01 and end_time=2021-01-01.
+start_time: null
+end_time: null
+
 out_dir: ${dict_dir}/atlas
 
 # Snapshots encoded per step. 16 snapshots = 8192 token vectors,

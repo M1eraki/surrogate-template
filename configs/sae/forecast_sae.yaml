@@ -32,8 +32,10 @@ sae:
   #              size of the error from harm caused by its direction.
   # identity:    install the hook but pass activations through; a
   #              short run must reproduce the original forecast.
-  # Every non-identity run writes sae_insitu_by_step.csv beside the
-  # forecast store.
+  # zero:        replace the complete block output by zeros without
+  #              evaluating the SAE; this is the full-layer ablation.
+  # Reconstruct, observe and matched_noise runs write
+  # sae_insitu_by_step.csv beside the forecast store.
   mode: reconstruct
   # Seed of the matched-noise generator.
   noise_seed: 0

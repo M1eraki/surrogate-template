@@ -203,7 +203,8 @@ def normalise_activations(
     activations : torch.Tensor
         Raw activations with ``n_features`` trailing dimensions.
     mean : torch.Tensor
-        Centring vector shaped ``(n_features,)``.
+        Global centring vector shaped ``(n_features,)`` or token-conditioned
+        centring matrix shaped ``(n_tokens, n_features)``.
     scale : float
         Multiplicative scale applied after centring.
 
@@ -221,6 +222,22 @@ def normalise_activations(
     torch.Size([8, 4])
     '''
     activations = activations.float()
+    mean = torch.as_tensor(mean, dtype=torch.float32)
+    if mean.ndim not in (1, 2) or mean.shape[-1] != activations.shape[-1]:
+        raise ValueError(
+            "mean must have shape (n_features,) or "
+            "(n_tokens, n_features); got "
+            f"{tuple(mean.shape)} for activations {tuple(activations.shape)}."
+        )
+    if mean.ndim == 2 and (
+        activations.ndim < 2
+        or tuple(activations.shape[-2:]) != tuple(mean.shape)
+    ):
+        raise ValueError(
+            "A token-conditioned mean must match the activation token "
+            f"and feature axes; got mean {tuple(mean.shape)} and "
+            f"activations {tuple(activations.shape)}."
+        )
     return (activations - mean.to(activations)) * float(scale)
 
 

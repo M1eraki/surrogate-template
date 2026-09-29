@@ -12,16 +12,30 @@ the residual stream of one transformer block to disk.  Nothing about
 the model changes: the sparse autoencoder is a side-channel decoder,
 so there is no risk of the analysis altering the object of analysis.
 
-Two passes are made over the data.
+With the default ``centered_mean_norm`` normalisation, the training
+split is traversed three times.
 
-1. A short pass over ``stats_batches`` batches estimates the centring
-   vector and the global scale of the probed layer.  Statistics are
-   per layer by necessity: the residual stream is never renormalised
-   in place by the network, so its magnitude grows with depth.
-2. The full pass writes *already normalised* activations as float16.
+1. A full pass over every training snapshot estimates the centring
+   vector of the probed layer.
+2. A second full pass estimates the global scale around that fixed
+   centre. Statistics are per layer by necessity: the residual stream
+   is never renormalised in place by the network, so its magnitude
+   grows with depth.
+3. The final pass writes *already normalised* activations as float16.
    Normalising first is what makes float16 safe; caching raw
    activations at that precision would risk overflow in the deeper
    blocks.
+
+The optional ``token_centered_mean_norm`` mode subtracts a separate
+``(token, feature)`` training mean before applying the centred scalar rule.
+The optional ``uncentered_rms`` mode leaves the activation origin unchanged
+and chooses one scalar so that
+``E[||activation||_2^2] = n_features``.  It needs one statistics pass
+and one cache-writing pass.  The default remains the centred mode so
+existing commands, caches and dictionaries keep their prior meaning.
+
+Validation and test caches skip the statistics passes and must reuse
+training metadata, so every split occupies the same activation space.
 
 Alongside the array, a metadata file records the normalisation
 constants, the token centre coordinates and the timestamp of every
@@ -51,6 +65,54 @@ from omegaconf import DictConfig
 main_logger = logging.getLogger(__name__)
 
 
+_CENTERED_MEAN_NORM = "centered_mean_norm"
+_TOKEN_CENTERED_MEAN_NORM = "token_centered_mean_norm"
+_UNCENTERED_RMS = "uncentered_rms"
+_NORMALISATION_MODES = (
+    _CENTERED_MEAN_NORM,
+    _TOKEN_CENTERED_MEAN_NORM,
+    _UNCENTERED_RMS,
+)
+
+
+def _normalisation_mode(cfg: DictConfig) -> str:
+    r'''Return and validate the requested activation normalisation.'''
+    mode = str(cfg.get(
+        "normalisation_mode", _CENTERED_MEAN_NORM,
+    ))
+    if mode not in _NORMALISATION_MODES:
+        raise ValueError(
+            f"normalisation_mode must be one of "
+            f"{_NORMALISATION_MODES}, got {mode!r}."
+        )
+    return mode
+
+
+def _validate_output_directory_mode(
+        out_dir: object,
+        requested_mode: str,
+) -> None:
+    r'''Refuse to mix caches from different normalisation modes.'''
+    import numpy as np
+
+    directory = Path(out_dir)
+    for meta_path in sorted(directory.glob("*_meta.npz")):
+        with np.load(meta_path, allow_pickle=False) as metadata:
+            stored_mode = (
+                str(metadata["normalisation_mode"].item())
+                if "normalisation_mode" in metadata.files
+                else _CENTERED_MEAN_NORM
+            )
+        if stored_mode != requested_mode:
+            raise ValueError(
+                f"Output directory {directory} already contains "
+                f"{meta_path.name} with normalisation mode "
+                f"{stored_mode!r}, but this run requests "
+                f"{requested_mode!r}. Use a separate out_dir so "
+                "existing caches and trained SAEs remain unchanged."
+            )
+
+
 def _build_loader(
         cfg: DictConfig,
         data_module: object,
@@ -71,7 +133,7 @@ def _build_loader(
     data_module : object
         Data module already prepared with ``setup("fit")``.
     split : str
-        Either ``"train"`` or ``"val"``.
+        ``"train"``, ``"val"`` or ``"test"``.
 
     Returns
     -------
@@ -86,17 +148,20 @@ def _build_loader(
     import torch
     from torch.utils.data import DataLoader
 
-    if split not in ("train", "val"):
+    if split not in ("train", "val", "test"):
         raise ValueError(
-            f"split must be 'train' or 'val', got {split!r}."
+            f"split must be 'train', 'val' or 'test', got {split!r}."
         )
-    # The datamodule keeps its datasets private; reading them directly
-    # avoids rebuilding the zarr path resolution logic here.
-    dataset = (
-        data_module._train_dataset
-        if split == "train"
-        else data_module._val_dataset
-    )
+    if split == "test":
+        dataset = _build_test_dataset(data_module)
+    else:
+        # The datamodule keeps its datasets private; reading them
+        # directly avoids rebuilding the zarr path resolution here.
+        dataset = (
+            data_module._train_dataset
+            if split == "train"
+            else data_module._val_dataset
+        )
     loader = DataLoader(
         dataset,
         batch_size=cfg.batch_size,
@@ -106,6 +171,60 @@ def _build_loader(
         pin_memory=torch.cuda.is_available(),
     )
     return loader
+
+
+def _build_test_dataset(data_module: object) -> object:
+    r'''
+    Build the test dataset the datamodule configures but never creates.
+
+    ``MyModelTrainDataModule.setup`` handles the ``fit`` and
+    ``validate`` stages only, so ``test_path`` is stored and never
+    turned into a dataset.  Rather than adding a stage to a class the
+    training runs depend on, the dataset is constructed here with the
+    datamodule's own settings, exactly as ``setup`` does for the other
+    two splits: the variables, auxiliary fields and step geometry come
+    from the same configuration, so a test cache differs from a
+    training cache only in which years it covers.
+
+    Parameters
+    ----------
+    data_module : MyModelTrainDataModule
+        Datamodule instantiated from the run's data configuration.
+
+    Returns
+    -------
+    TrainDataset
+        Dataset over the test split.
+
+    Raises
+    ------
+    ValueError
+        If no test path is configured.
+    FileNotFoundError
+        If the configured test store does not exist.
+    '''
+    path = getattr(data_module, "test_path", None)
+    if not path:
+        # Falls back to <data_path>/test.zarr, the convention the
+        # datamodule uses for any split without an explicit path.
+        path = data_module._resolve_split_path("test")
+    if not path:
+        raise ValueError(
+            "No test split is configured; set data.test_path in the "
+            "data config to cache the test period."
+        )
+    if not Path(str(path)).exists():
+        raise FileNotFoundError(f"Test store not found: {path}")
+    main_logger.info("Test split from %s", path)
+    return data_module.dataset_class(
+        str(path),
+        state_variables=data_module.state_variables,
+        forcing_variables=data_module.forcing_variables,
+        auxiliary_path=data_module.auxiliary_path,
+        auxiliary_variables=data_module.auxiliary_variables,
+        n_steps=data_module.n_steps,
+        n_step_size=data_module.n_step_size,
+    )
 
 
 def _load_module(cfg: DictConfig) -> object:
@@ -215,52 +334,282 @@ def _forward_activations(
 
 
 def _estimate_stats(
-        cfg: DictConfig,
         module: object,
         loader: object,
         recorder: object,
         device: object,
+        normalisation_mode: str = _CENTERED_MEAN_NORM,
 ) -> tuple:
     r'''
-    Estimate normalisation constants from a subset of batches.
+    Estimate normalisation constants from the complete loader.
+
+    ``centered_mean_norm`` first estimates the feature mean, then
+    chooses a scalar satisfying
+    ``E||scale * (activation - mean)||_2 = sqrt(n_features)``.
+    ``token_centered_mean_norm`` estimates one feature mean per token
+    position over snapshots, then applies the centred scalar rule over all
+    snapshot-token vectors. ``uncentered_rms`` uses a zero mean and one pass
+    to choose a scalar satisfying
+    ``E||scale * activation||_2^2 = n_features``.
 
     Parameters
     ----------
-    cfg : DictConfig
-        Script configuration providing ``stats_batches``.
     module : torch.nn.Module
         Forecast module used for the forward passes.
     loader : torch.utils.data.DataLoader
-        Deterministic loader over the split.
+        Deterministic loader over the training split.
     recorder : ActivationRecorder
         Recorder attached to the probed block.
     device : torch.device
         Device on which the forward passes run.
+    normalisation_mode : str, optional
+        ``centered_mean_norm``, ``token_centered_mean_norm`` or
+        ``uncentered_rms``.
 
     Returns
     -------
     tuple
         Centring vector and scalar scale.
+
+    Raises
+    ------
+    ValueError
+        If the mode is unknown, the loader is empty, activation widths
+        change between batches, the centred passes see different
+        vector counts, or the requested scale is undefined.
     '''
+    import math
+
     import torch
 
-    from MyModel.interpret import compute_activation_stats
+    if normalisation_mode not in _NORMALISATION_MODES:
+        raise ValueError(
+            f"normalisation_mode must be one of "
+            f"{_NORMALISATION_MODES}, got {normalisation_mode!r}."
+        )
 
-    chunks = []
-    for index, batch in enumerate(loader):
-        if index >= cfg.stats_batches:
-            break
+    if normalisation_mode == _UNCENTERED_RMS:
+        squared_norm_sum = 0.0
+        n_vectors = 0
+        n_features = None
+        for index, batch in enumerate(loader, start=1):
+            acts = _forward_activations(
+                module, batch, recorder, device
+            )
+            flat = acts.reshape(-1, acts.shape[-1]).float()
+            width = int(flat.shape[-1])
+            if n_features is None:
+                n_features = width
+            elif width != n_features:
+                raise ValueError(
+                    "Activation width changed during the RMS pass: "
+                    f"expected {n_features}, got {width}."
+                )
+            squared_norm_sum += float(
+                flat.double().square().sum().cpu()
+            )
+            n_vectors += int(flat.shape[0])
+            if index % 50 == 0:
+                main_logger.info(
+                    "RMS pass processed %d activation vectors",
+                    n_vectors,
+                )
+
+        if n_features is None or n_vectors == 0:
+            raise ValueError(
+                "Cannot estimate activation statistics from an empty "
+                "loader."
+            )
+        mean_squared_norm = squared_norm_sum / float(n_vectors)
+        if mean_squared_norm <= 0.0:
+            raise ValueError(
+                "Activations have zero RMS; the normalisation scale "
+                "is undefined."
+            )
+        rms = math.sqrt(mean_squared_norm / float(n_features))
+        scale = 1.0 / rms
+        mean = torch.zeros(n_features, dtype=torch.float32)
+        main_logger.info(
+            "Estimated uncentered RMS stats on all %d training "
+            "vectors: rms=%.6f, scale=%.6f",
+            n_vectors,
+            rms,
+            scale,
+        )
+        return mean, scale
+
+    if normalisation_mode == _TOKEN_CENTERED_MEAN_NORM:
+        activation_sum = None
+        n_snapshots = 0
+        n_tokens = None
+        n_features = None
+        for index, batch in enumerate(loader, start=1):
+            acts = _forward_activations(
+                module, batch, recorder, device
+            ).float()
+            if acts.ndim != 3:
+                raise ValueError(
+                    "Token-centred statistics require activations shaped "
+                    f"(snapshot, token, feature), got {tuple(acts.shape)}."
+                )
+            shape = (int(acts.shape[1]), int(acts.shape[2]))
+            if activation_sum is None:
+                n_tokens, n_features = shape
+                activation_sum = torch.zeros(
+                    shape, dtype=torch.float64,
+                )
+            elif shape != (n_tokens, n_features):
+                raise ValueError(
+                    "Activation token/feature shape changed during the "
+                    f"token-mean pass: expected {(n_tokens, n_features)}, "
+                    f"got {shape}."
+                )
+            activation_sum.add_(
+                acts.double().sum(dim=0).cpu()
+            )
+            n_snapshots += int(acts.shape[0])
+            if index % 50 == 0:
+                main_logger.info(
+                    "Token-mean pass processed %d snapshots",
+                    n_snapshots,
+                )
+
+        if activation_sum is None or n_snapshots == 0:
+            raise ValueError(
+                "Cannot estimate activation statistics from an empty "
+                "loader."
+            )
+        mean = (activation_sum / float(n_snapshots)).float()
+
+        norm_sum = 0.0
+        n_scale_vectors = 0
+        for index, batch in enumerate(loader, start=1):
+            acts = _forward_activations(
+                module, batch, recorder, device
+            ).float()
+            shape = tuple(int(value) for value in acts.shape[1:])
+            if acts.ndim != 3 or shape != (n_tokens, n_features):
+                raise ValueError(
+                    "Activation token/feature shape changed during the "
+                    f"token-scale pass: expected {(n_tokens, n_features)}, "
+                    f"got {shape}."
+                )
+            centred_norm = (
+                acts - mean.to(device=acts.device)
+            ).norm(dim=-1)
+            norm_sum += float(
+                centred_norm.double().sum().cpu()
+            )
+            n_scale_vectors += int(acts.shape[0] * acts.shape[1])
+            if index % 50 == 0:
+                main_logger.info(
+                    "Token-scale pass processed %d activation vectors",
+                    n_scale_vectors,
+                )
+
+        expected_vectors = n_snapshots * int(n_tokens)
+        if n_scale_vectors != expected_vectors:
+            raise ValueError(
+                "The token statistics passes saw different activation "
+                f"counts: mean pass {expected_vectors}, scale pass "
+                f"{n_scale_vectors}."
+            )
+        mean_norm = norm_sum / float(n_scale_vectors)
+        if mean_norm <= 0.0:
+            raise ValueError(
+                "Activations have zero spread around their token means; "
+                "the normalisation scale is undefined."
+            )
+        scale = math.sqrt(int(n_features)) / mean_norm
+        main_logger.info(
+            "Estimated token-centred stats on all %d training snapshots "
+            "and %d tokens: mean shape=%s, |mean|=%.4f, scale=%.4f",
+            n_snapshots,
+            n_tokens,
+            tuple(mean.shape),
+            float(mean.norm()),
+            scale,
+        )
+        return mean, scale
+
+    activation_sum = None
+    n_vectors = 0
+    n_features = None
+    for index, batch in enumerate(loader, start=1):
         acts = _forward_activations(
             module, batch, recorder, device
         )
-        chunks.append(
-            acts.reshape(-1, acts.shape[-1]).float().cpu()
+        flat = acts.reshape(-1, acts.shape[-1]).float()
+        width = int(flat.shape[-1])
+        if n_features is None:
+            n_features = width
+            activation_sum = torch.zeros(
+                width, dtype=torch.float64,
+            )
+        elif width != n_features:
+            raise ValueError(
+                "Activation width changed during the mean pass: "
+                f"expected {n_features}, got {width}."
+            )
+        activation_sum.add_(
+            flat.double().sum(dim=0).cpu()
         )
-    samples = torch.cat(chunks, dim=0)
-    mean, scale = compute_activation_stats(samples)
+        n_vectors += int(flat.shape[0])
+        if index % 50 == 0:
+            main_logger.info(
+                "Mean pass processed %d activation vectors",
+                n_vectors,
+            )
+
+    if activation_sum is None or n_vectors == 0:
+        raise ValueError(
+            "Cannot estimate activation statistics from an empty "
+            "loader."
+        )
+    mean = (activation_sum / float(n_vectors)).float()
+
+    norm_sum = 0.0
+    n_scale_vectors = 0
+    for index, batch in enumerate(loader, start=1):
+        acts = _forward_activations(
+            module, batch, recorder, device
+        )
+        flat = acts.reshape(-1, acts.shape[-1]).float()
+        width = int(flat.shape[-1])
+        if width != n_features:
+            raise ValueError(
+                "Activation width changed during the scale pass: "
+                f"expected {n_features}, got {width}."
+            )
+        centred_norm = (
+            flat - mean.to(device=flat.device)
+        ).norm(dim=-1)
+        norm_sum += float(
+            centred_norm.double().sum().cpu()
+        )
+        n_scale_vectors += int(flat.shape[0])
+        if index % 50 == 0:
+            main_logger.info(
+                "Scale pass processed %d activation vectors",
+                n_scale_vectors,
+            )
+
+    if n_scale_vectors != n_vectors:
+        raise ValueError(
+            "The statistics passes saw different activation counts: "
+            f"mean pass {n_vectors}, scale pass {n_scale_vectors}."
+        )
+    mean_norm = norm_sum / float(n_scale_vectors)
+    if mean_norm <= 0.0:
+        raise ValueError(
+            "Activations have zero spread around their mean; the "
+            "normalisation scale is undefined."
+        )
+    scale = math.sqrt(n_features) / mean_norm
     main_logger.info(
-        "Estimated stats on %d vectors: |mean|=%.4f, scale=%.4f",
-        samples.shape[0],
+        "Estimated stats on all %d training vectors: "
+        "|mean|=%.4f, scale=%.4f",
+        n_vectors,
         float(mean.norm()),
         scale,
     )
@@ -278,10 +627,9 @@ def _resolve_stats(
     r'''
     Obtain normalisation constants, reusing the train cache's.
 
-    Only the training split defines the normalised space.  Every
-    other cache -- validation, and later the rollout caches -- must be
-    mapped into that same space, because estimating statistics per
-    cache would silently absorb exactly the distribution shift those
+    Only the training split defines the normalised space. Every other
+    cache must be mapped into that same space, because estimating
+    statistics per cache would absorb the distribution shift those
     caches exist to measure.
 
     Parameters
@@ -307,30 +655,37 @@ def _resolve_stats(
     Raises
     ------
     FileNotFoundError
-        If an explicit ``stats_from`` file does not exist.
+        If required training metadata or an explicit ``stats_from``
+        file does not exist.
+    ValueError
+        If statistics reuse is disabled for a non-training split.
     '''
     import numpy as np
     import torch
 
     stats_from = cfg.get("stats_from", "auto")
+    split = str(cfg.split)
+    requested_mode = _normalisation_mode(cfg)
 
     if stats_from == "auto":
-        # The training split defines the space; anything else adopts
-        # it when the train metadata is already there.
-        if str(cfg.split) == "train":
+        if split == "train":
             stats_path = None
         else:
             candidate = out_dir / "train_meta.npz"
-            stats_path = candidate if candidate.exists() else None
-            if stats_path is None:
-                main_logger.warning(
-                    "split=%s but no train_meta.npz in %s; "
-                    "estimating separate statistics. Any train/val "
-                    "distribution shift will be normalised away.",
-                    cfg.split,
-                    out_dir,
+            if not candidate.exists():
+                raise FileNotFoundError(
+                    f"split={split} must reuse training activation "
+                    f"statistics, but {candidate} does not exist. "
+                    "Cache split=train first or set stats_from to "
+                    "its train_meta.npz."
                 )
+            stats_path = candidate
     elif stats_from in (None, ""):
+        if split != "train":
+            raise ValueError(
+                f"split={split} must reuse training activation "
+                "statistics; stats_from cannot be null."
+            )
         stats_path = None
     else:
         stats_path = Path(str(stats_from))
@@ -341,6 +696,17 @@ def _resolve_stats(
 
     if stats_path is not None:
         metadata = np.load(stats_path)
+        stored_mode = (
+            str(metadata["normalisation_mode"].item())
+            if "normalisation_mode" in metadata.files
+            else _CENTERED_MEAN_NORM
+        )
+        if stored_mode != requested_mode:
+            raise ValueError(
+                f"Requested normalisation mode {requested_mode!r}, "
+                f"but {stats_path} was built with {stored_mode!r}. "
+                "Use matching training metadata and cache settings."
+            )
         mean = torch.as_tensor(
             metadata["mean"], dtype=torch.float32
         )
@@ -353,7 +719,13 @@ def _resolve_stats(
         )
         return mean, scale
 
-    return _estimate_stats(cfg, module, loader, recorder, device)
+    return _estimate_stats(
+        module,
+        loader,
+        recorder,
+        device,
+        normalisation_mode=requested_mode,
+    )
 
 
 def _cache_activations(
@@ -514,6 +886,9 @@ def cache_task(cfg: DictConfig) -> None:
 
     out_dir = Path(cfg.out_dir)
     out_dir.mkdir(parents=True, exist_ok=True)
+    _validate_output_directory_mode(
+        out_dir, _normalisation_mode(cfg),
+    )
 
     mean, scale = _resolve_stats(
         cfg, module, loader, recorder, device, out_dir
@@ -538,6 +913,7 @@ def cache_task(cfg: DictConfig) -> None:
         split=str(cfg.split),
         ckpt_path=str(cfg.get("ckpt_path", "")),
         load_ema=bool(cfg.get("load_ema", False)),
+        normalisation_mode=np.asarray(_normalisation_mode(cfg)),
     )
     main_logger.info(
         "Cached %d snapshots and wrote metadata", n_cached

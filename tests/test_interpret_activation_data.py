@@ -291,3 +291,23 @@ class TestActivationDataEdgeCases:
 
         assert mean.shape == (1,)
         assert scale > 0.0
+
+
+def test_normalise_supports_token_conditioned_mean() -> None:
+    raw = torch.arange(2 * 3 * 4, dtype=torch.float32).reshape(2, 3, 4)
+    mean = raw.mean(dim=0)
+
+    actual = normalise_activations(raw, mean, 2.0)
+
+    torch.testing.assert_close(actual, (raw - mean.unsqueeze(0)) * 2.0)
+    torch.testing.assert_close(
+        actual.mean(dim=0), torch.zeros_like(mean),
+    )
+
+
+def test_normalise_rejects_wrong_token_count() -> None:
+    raw = torch.zeros(2, 3, 4)
+    mean = torch.zeros(5, 4)
+
+    with pytest.raises(ValueError, match="token-conditioned mean"):
+        normalise_activations(raw, mean, 1.0)

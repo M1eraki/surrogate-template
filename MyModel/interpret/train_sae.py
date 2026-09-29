@@ -57,6 +57,40 @@ from omegaconf import DictConfig
 main_logger = logging.getLogger(__name__)
 
 
+_NORMALISATION_MODES = (
+    "centered_mean_norm",
+    "token_centered_mean_norm",
+    "uncentered_rms",
+)
+
+
+def _validate_cache_mean_shape(
+        mean: object,
+        normalisation_mode: str,
+        n_tokens: int,
+        n_features: int,
+) -> None:
+    r"""Validate the cache mean against its declared normalisation mode."""
+    import torch
+
+    mode = str(normalisation_mode)
+    if mode not in _NORMALISATION_MODES:
+        raise ValueError(
+            f"Unknown cache normalisation mode {mode!r}; expected one of "
+            f"{_NORMALISATION_MODES}."
+        )
+    expected = (
+        (int(n_tokens), int(n_features))
+        if mode == "token_centered_mean_norm"
+        else (int(n_features),)
+    )
+    actual = tuple(torch.as_tensor(mean).shape)
+    if actual != expected:
+        raise ValueError(
+            f"{mode} requires cache mean shape {expected}, got {actual}."
+        )
+
+
 def _build_loader(
         cfg: DictConfig,
         cache_path: str,
@@ -243,27 +277,46 @@ def _build_scheduler(
         cfg: DictConfig,
 ) -> object:
     r'''
-    Build a linear warmup and linear decay schedule.
+    Build a linear warmup followed by cosine decay to ``min_lr``.
+
+    The learning rate rises linearly from ``lr / warmup_steps`` to
+    ``lr`` over the first ``warmup_steps`` steps, then follows half a
+    cosine from ``lr`` down to ``min_lr`` at the last step.
 
     Parameters
     ----------
     optimiser : torch.optim.Optimizer
         Optimiser whose learning rate is scheduled.
     cfg : DictConfig
-        Script configuration providing ``warmup_steps``,
-        ``total_steps`` and ``final_lr_fraction``.
+        Script configuration providing ``lr``, ``min_lr``,
+        ``warmup_steps`` and ``total_steps``.
 
     Returns
     -------
     torch.optim.lr_scheduler.LambdaLR
-        Scheduler rising over the warmup then decaying linearly
-        towards ``final_lr_fraction`` of the base rate.
+        Scheduler multiplying the base rate ``lr``.
+
+    Raises
+    ------
+    ValueError
+        If ``min_lr`` is negative or larger than ``lr``.
     '''
+    import math
+
     import torch
 
     warmup = max(1, int(cfg.warmup_steps))
     total = max(warmup + 1, int(cfg.total_steps))
-    final = float(cfg.get("final_lr_fraction", 0.0))
+    base_lr = float(cfg.lr)
+    min_lr = float(cfg.get("min_lr", 0.0))
+    if not 0.0 <= min_lr <= base_lr:
+        raise ValueError(
+            f"min_lr={min_lr} must lie in [0, lr={base_lr}]."
+        )
+    # LambdaLR scales the base rate, so the floor is expressed as a
+    # fraction of it. The sweep overrides lr per dictionary size, and
+    # an absolute min_lr keeps the same floor for every grid point.
+    floor = min_lr / base_lr if base_lr > 0.0 else 0.0
 
     def _lr_lambda(step: int) -> float:
         r'''
@@ -281,9 +334,12 @@ def _build_scheduler(
         '''
         if step < warmup:
             return float(step + 1) / float(warmup)
-        progress = float(step - warmup) / float(total - warmup)
-        decayed = max(0.0, 1.0 - progress)
-        return final + (1.0 - final) * decayed
+        # The last step (total - 1) lands exactly on min_lr.
+        span = max(1, total - 1 - warmup)
+        progress = float(step - warmup) / float(span)
+        progress = min(max(progress, 0.0), 1.0)
+        cosine = 0.5 * (1.0 + math.cos(math.pi * progress))
+        return floor + (1.0 - floor) * cosine
 
     return torch.optim.lr_scheduler.LambdaLR(
         optimiser, lr_lambda=_lr_lambda
@@ -367,6 +423,7 @@ def train_task(cfg: DictConfig) -> None:
     from pathlib import Path
 
     import lightning.pytorch as pl
+    import numpy as np
     import torch
 
     from MyModel.interpret import (
@@ -391,6 +448,29 @@ def train_task(cfg: DictConfig) -> None:
     if cfg.get("val_cache_path", None) is not None:
         val_loader = _build_val_loader(cfg, cfg.val_cache_path)
 
+    cache_meta_path = Path(str(cfg.cache_meta_path))
+    if not cache_meta_path.exists():
+        raise FileNotFoundError(
+            f"Training-cache metadata not found: {cache_meta_path}. "
+            "SAE training requires the mean, scale and normalisation "
+            "mode belonging to its cache."
+        )
+    with np.load(cache_meta_path, allow_pickle=False) as metadata:
+        cache_mean = torch.as_tensor(
+            metadata["mean"], dtype=torch.float32,
+        )
+        cache_scale = float(metadata["scale"])
+        normalisation_mode = (
+            str(metadata["normalisation_mode"].item())
+            if "normalisation_mode" in metadata.files
+            else "centered_mean_norm"
+        )
+    main_logger.info(
+        "Training-cache normalisation: %s from %s",
+        normalisation_mode,
+        cache_meta_path,
+    )
+
     # Catch a width mismatch here rather than as an opaque matmul
     # error thousands of steps in. Network widths differ between runs
     # (det_train_001 is 1024 wide, det_train_003 is 1152), and the
@@ -402,6 +482,12 @@ def train_task(cfg: DictConfig) -> None:
             f"cached residual stream width {cache_width}. Set "
             f"sae.n_input={cache_width}."
         )
+    _validate_cache_mean_shape(
+        cache_mean,
+        normalisation_mode=normalisation_mode,
+        n_tokens=train_loader.dataset.n_tokens,
+        n_features=cache_width,
+    )
 
     sae = TopKSAE(
         n_input=cfg.sae.n_input,
@@ -414,6 +500,10 @@ def train_task(cfg: DictConfig) -> None:
     if cfg.get("seed", None) is not None:
         generator = torch.Generator().manual_seed(int(cfg.seed))
     initialise_sae(sae, generator=generator)
+    # Training batches are already normalised. These buffers do not
+    # participate in forward(), but make sae.pt self-describing and
+    # safe to apply to raw residual-stream activations later.
+    sae.set_normalisation(cache_mean, cache_scale)
 
     freeze_decoder = bool(cfg.get("freeze_decoder", False))
     if freeze_decoder:
@@ -458,17 +548,22 @@ def train_task(cfg: DictConfig) -> None:
                 "grad_clip": grad_clip,
                 "total_steps": int(cfg.total_steps),
                 "warmup_steps": int(cfg.warmup_steps),
-                "final_lr_fraction": float(
-                    cfg.get("final_lr_fraction", 0.0)
-                ),
+                "lr_schedule": "linear_warmup_cosine",
+                "min_lr": float(cfg.get("min_lr", 0.0)),
                 "dead_after_steps": int(cfg.dead_after_steps),
                 "cache_path": str(cfg.cache_path),
+                "cache_meta_path": str(cache_meta_path),
+                "normalisation_mode": normalisation_mode,
             }
         )
 
     history = []
     batches = _infinite_batches(train_loader)
+    last_step = int(cfg.total_steps) - 1
     for step in range(int(cfg.total_steps)):
+        # The rate this step actually uses. Reading it after
+        # scheduler.step() would report the next step's rate instead.
+        learning_rate = float(optimiser.param_groups[0]["lr"])
         batch = next(batches).to(device, non_blocking=True)
         loss, metrics = estimate_sae_loss(
             sae,
@@ -493,8 +588,9 @@ def train_task(cfg: DictConfig) -> None:
             renormalise_decoder(sae)
         scheduler.step()
 
-        if step % int(cfg.log_every) == 0:
-            learning_rate = scheduler.get_last_lr()[0]
+        # The final step is always logged, so the end of the schedule
+        # (min_lr) is visible in the record.
+        if step % int(cfg.log_every) == 0 or step == last_step:
             main_logger.info(
                 "step %6d | loss %.4f | ev %.4f | L0 %.1f | "
                 "dead %.3f | lr %.2e",
@@ -505,7 +601,9 @@ def train_task(cfg: DictConfig) -> None:
                 metrics["dead_frac"],
                 learning_rate,
             )
-            history.append({"step": step, **metrics})
+            history.append(
+                {"step": step, "lr": learning_rate, **metrics}
+            )
             if run_logger is not None:
                 run_logger.log_metrics(
                     {
@@ -571,6 +669,8 @@ def train_task(cfg: DictConfig) -> None:
             "aux_alpha": sae.aux_alpha,
             "freeze_decoder": freeze_decoder,
             "cache_path": str(cfg.cache_path),
+            "cache_meta_path": str(cache_meta_path),
+            "normalisation_mode": normalisation_mode,
         },
         out_dir / "sae.pt",
     )

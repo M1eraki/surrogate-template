@@ -366,3 +366,37 @@ class TestSAEEdgeCases:
 
         assert torch.isfinite(loss)
         assert metrics["dead_frac"] > 0.0
+
+
+def test_token_conditioned_normalisation_roundtrip() -> None:
+    sae = _build_sae()
+    mean = torch.arange(3 * 8, dtype=torch.float32).reshape(3, 8)
+    raw = torch.randn(
+        2, 3, 8, generator=torch.Generator().manual_seed(17)
+    )
+
+    sae.set_normalisation(mean, 2.5)
+    restored = sae.denormalise(sae.normalise(raw))
+
+    assert sae.act_mean.shape == (3, 8)
+    torch.testing.assert_close(sae.act_mean, mean)
+    torch.testing.assert_close(restored, raw)
+
+
+def test_token_conditioned_normalisation_rejects_wrong_token_count() -> None:
+    sae = _build_sae()
+    sae.set_normalisation(torch.zeros(3, 8), 1.0)
+
+    with pytest.raises(ValueError, match="token-conditioned mean"):
+        sae.normalise(torch.zeros(2, 4, 8))
+
+
+def test_state_dict_load_resizes_token_conditioned_mean_buffer() -> None:
+    source = _build_sae()
+    source.set_normalisation(torch.zeros(3, 8), 2.0)
+    restored = _build_sae()
+
+    restored.load_state_dict(source.state_dict())
+
+    assert restored.act_mean.shape == (3, 8)
+    torch.testing.assert_close(restored.act_mean, source.act_mean)

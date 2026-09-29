@@ -121,7 +121,9 @@ class TopKSAE(torch.nn.Module):
         Decoder bias shaped ``(n_input,)``, also subtracted before
         encoding.
     act_mean : torch.Tensor
-        Buffer holding the centring vector, shaped ``(n_input,)``.
+        Buffer holding either a global centring vector shaped
+        ``(n_input,)`` or a token-conditioned matrix shaped
+        ``(n_tokens, n_input)``.
     act_scale : torch.Tensor
         Scalar buffer holding the normalisation scale.
     last_fired : torch.Tensor
@@ -182,6 +184,33 @@ class TopKSAE(torch.nn.Module):
             torch.zeros(self.n_dict, dtype=torch.long),
         )
 
+    def _load_from_state_dict(
+            self,
+            state_dict: dict,
+            prefix: str,
+            local_metadata: dict,
+            strict: bool,
+            missing_keys: list,
+            unexpected_keys: list,
+            error_msgs: list,
+    ) -> None:
+        r"""Resize the normalisation buffer before loading token means."""
+        mean_key = prefix + "act_mean"
+        stored_mean = state_dict.get(mean_key)
+        if stored_mean is not None and tuple(stored_mean.shape) != tuple(
+                self.act_mean.shape
+        ):
+            self.set_normalisation(stored_mean, float(self.act_scale))
+        super()._load_from_state_dict(
+            state_dict,
+            prefix,
+            local_metadata,
+            strict,
+            missing_keys,
+            unexpected_keys,
+            error_msgs,
+        )
+
     @staticmethod
     def _validate_sizes(
             n_input: int,
@@ -240,23 +269,50 @@ class TopKSAE(torch.nn.Module):
         Parameters
         ----------
         mean : torch.Tensor
-            Centring vector shaped ``(n_input,)``.
+            Global centring vector shaped ``(n_input,)`` or token-conditioned
+            matrix shaped ``(n_tokens, n_input)``.
         scale : float
             Multiplicative scale applied after centring.
 
         Raises
         ------
         ValueError
-            If ``mean`` does not have shape ``(n_input,)``.
+            If ``mean`` is neither ``(n_input,)`` nor
+            ``(n_tokens, n_input)``.
         '''
         mean = torch.as_tensor(mean, dtype=torch.float32)
-        if mean.shape != (self.n_input,):
+        valid_vector = mean.shape == (self.n_input,)
+        valid_token_mean = (
+            mean.ndim == 2
+            and mean.shape[0] > 0
+            and mean.shape[1] == self.n_input
+        )
+        if not (valid_vector or valid_token_mean):
             raise ValueError(
-                f"mean must have shape ({self.n_input},), got "
-                f"{tuple(mean.shape)}."
+                f"mean must have shape ({self.n_input},) or "
+                f"(n_tokens, {self.n_input}), got {tuple(mean.shape)}."
             )
-        self.act_mean.copy_(mean)
+        self.act_mean = mean.detach().clone().to(self.act_mean.device)
         self.act_scale.fill_(float(scale))
+
+    def _mean_for(self, in_tensor: torch.Tensor) -> torch.Tensor:
+        r"""Return a shape-compatible global or token-conditioned mean."""
+        if in_tensor.shape[-1] != self.n_input:
+            raise ValueError(
+                f"Activation width {in_tensor.shape[-1]} does not match "
+                f"n_input={self.n_input}."
+            )
+        mean = self.act_mean.to(in_tensor)
+        if mean.ndim == 2 and (
+            in_tensor.ndim < 2
+            or tuple(in_tensor.shape[-2:]) != tuple(mean.shape)
+        ):
+            raise ValueError(
+                "A token-conditioned mean must match the input token and "
+                f"feature axes; got mean {tuple(mean.shape)} and input "
+                f"{tuple(in_tensor.shape)}."
+            )
+        return mean
 
     def normalise(
             self,
@@ -275,7 +331,7 @@ class TopKSAE(torch.nn.Module):
         torch.Tensor
             Centred and rescaled activations.
         '''
-        mean = self.act_mean.to(in_tensor)
+        mean = self._mean_for(in_tensor)
         return (in_tensor - mean) * self.act_scale.to(in_tensor)
 
     def denormalise(
@@ -295,7 +351,7 @@ class TopKSAE(torch.nn.Module):
         torch.Tensor
             Activations in the original residual-stream space.
         '''
-        mean = self.act_mean.to(in_tensor)
+        mean = self._mean_for(in_tensor)
         return in_tensor / self.act_scale.to(in_tensor) + mean
 
     def encode(

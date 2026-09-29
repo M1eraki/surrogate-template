@@ -22,8 +22,12 @@ defaults:
 # Scan 3 / 7 / 11 with a small dictionary before committing.
 layer_index: 7
 
-# Which split to cache. Run once per split; the val cache is what
-# detects dictionary overfitting during stage 2.
+# Which split to cache: train, val or test. Run once per split. The
+# val cache is what detects dictionary overfitting during stage 2; the
+# test cache exists to draw the learnt features on data the dictionary
+# never saw, and it adopts the training split's normalisation like any
+# other non-train cache. The datamodule builds no test dataset of its
+# own, so this split is constructed from data.test_path.
 split: train
 
 out_dir: data/sae/layer${layer_index}
@@ -50,10 +54,27 @@ load_ema: true
 # explicit flag keeps the control from happening by accident.
 random_model: false
 
-# Number of batches used to estimate the centring vector and scale.
-# 64 batches of 16 snapshots is ~500k token vectors, ample for a
-# 1024-dimensional mean.
-stats_batches: 64
+# Activation normalisation. The default exactly preserves the existing
+# cache and SAE workflow. Select uncentered_rms explicitly for the
+# alternative x = h / s, where E[||x||_2^2] = n_features. Use a
+# different out_dir for an alternative mode so existing caches and
+# dictionaries remain untouched. For token-centred runs, prefer the isolated
+# sae_cache_token_centered_mean_norm.yaml preset.
+#   centered_mean_norm       - subtract the 1024-vector training mean
+#                              and set E[||x||_2] = sqrt(n_features)
+#   token_centered_mean_norm - subtract the (512, 1024) mean computed
+#                              over training snapshots at each fixed token,
+#                              then set E[||x||_2] = sqrt(n_features)
+#   uncentered_rms           - subtract nothing and set
+#                              E[||x||_2^2] = n_features
+normalisation_mode: centered_mean_norm
+
+# For split=train, the requested statistics are estimated from every
+# token of every 1979-2018 training snapshot. The default mode requires
+# two statistics passes before train.npy is written; token-centred mode
+# also requires two, while uncentered_rms requires one. This avoids giving
+# one season or year disproportionate
+# influence.
 
 # Where the normalisation constants come from. Only the training
 # split defines the normalised space; every other cache must adopt
@@ -62,11 +83,12 @@ stats_batches: 64
 #   "auto"  - estimate for split=train, reuse train_meta.npz for the
 #             rest (the correct default)
 #   <path>  - reuse the constants stored in that metadata file
-#   null    - always estimate separately (diagnostic only)
+#   null    - estimate from the full loader; valid only for train
 stats_from: auto
 
 # Cap the number of cached snapshots. Useful for a smoke test; leave
-# null for the full 1979-2019 record (~59,900 snapshots, ~63 GB).
+# null for the full 1979-2018 training record (58,439 snapshots,
+# about 61.3 GB).
 n_max_snapshots: null
 
 batch_size: 16
