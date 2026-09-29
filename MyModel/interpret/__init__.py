@@ -33,6 +33,7 @@ from .activation_data import (
     compute_activation_stats,
     decode_token_index,
     normalise_activations,
+    sample_normalisation,
     token_coordinates,
 )
 from .hooks import ActivationRecorder, resolve_transformer_blocks
@@ -62,6 +63,7 @@ __all__ = [
     "load_normalisation",
     "load_sae_checkpoint",
     "normalise_activations",
+    "sample_normalisation",
     "remove_parallel_gradient",
     "renormalise_decoder",
     "resolve_transformer_blocks",

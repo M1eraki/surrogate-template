@@ -10,6 +10,10 @@
 # Usage:
 #   scripts/run_train_sae_tmux.sh
 #
+#   # GraphCast-style recipe
+#   CONFIG_NAME=sae/sae_train_graphcast \
+#       scripts/run_train_sae_tmux.sh
+#
 #   # (m, k) sweep, one session each
 #   SESSION_NAME=sae-m8192 scripts/run_train_sae_tmux.sh \
 #       sae.n_dict=8192 lr=7e-5
@@ -29,6 +33,7 @@ SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 REPO_DIR="$(cd "${SCRIPT_DIR}/.." && pwd)"
 
 SESSION_NAME="${SESSION_NAME:-mymodel-sae-train}"
+CONFIG_NAME="${CONFIG_NAME:-}"
 CONDA_SH="${CONDA_SH:-/cerea_raid/users/chaopeng.ji/miniconda3/etc/profile.d/conda.sh}"
 CONDA_ENV_NAME="${CONDA_ENV_NAME:-MyModel}"
 LOG_ROOT="${LOG_ROOT:-${REPO_DIR}/logs/${SESSION_NAME}}"
@@ -41,7 +46,15 @@ LOG_FILE="${LOG_ROOT}/${RUN_NAME}.log"
 CMD_FILE="${LOG_ROOT}/${RUN_NAME}.cmd"
 PID_FILE="${LOG_ROOT}/${RUN_NAME}.tmux_session"
 LAUNCHER_FILE="${LOG_ROOT}/${RUN_NAME}.launcher.sh"
-CMD_STRING="${PYTHON_BIN} -m MyModel.interpret.train_sae hydra.job.chdir=false"
+CMD_STRING="${PYTHON_BIN} -m MyModel.interpret.train_sae"
+if [[ -n "${CONFIG_NAME}" ]]; then
+    if [[ ! "${CONFIG_NAME}" =~ ^[A-Za-z0-9_./-]+$ ]]; then
+        echo "invalid Hydra CONFIG_NAME: ${CONFIG_NAME}" >&2
+        exit 1
+    fi
+    CMD_STRING+=" --config-name=${CONFIG_NAME}"
+fi
+CMD_STRING+=" hydra.job.chdir=false"
 HAS_LAYER_OVERRIDE=0
 
 mkdir -p "${LOG_ROOT}"

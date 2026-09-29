@@ -14,7 +14,8 @@
 # architecture.
 #
 # Usage:
-#   scripts/run_cache_activations_tmux.sh \
+#   CONFIG_NAME=sae/sae_cache_graphcast \
+#       scripts/run_cache_activations_tmux.sh \
 #       training_run_dir=data/models/det_train_001
 #
 #   LAYER_INDEX=3 SESSION_NAME=sae-cache-l3 \
@@ -33,6 +34,7 @@ SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 REPO_DIR="$(cd "${SCRIPT_DIR}/.." && pwd)"
 
 SESSION_NAME="${SESSION_NAME:-mymodel-sae-cache}"
+CONFIG_NAME="${CONFIG_NAME:-}"
 CONDA_SH="${CONDA_SH:-/cerea_raid/users/chaopeng.ji/miniconda3/etc/profile.d/conda.sh}"
 CONDA_ENV_NAME="${CONDA_ENV_NAME:-MyModel}"
 LOG_ROOT="${LOG_ROOT:-${REPO_DIR}/logs/${SESSION_NAME}}"
@@ -46,7 +48,15 @@ LOG_FILE="${LOG_ROOT}/${RUN_NAME}.log"
 CMD_FILE="${LOG_ROOT}/${RUN_NAME}.cmd"
 PID_FILE="${LOG_ROOT}/${RUN_NAME}.tmux_session"
 LAUNCHER_FILE="${LOG_ROOT}/${RUN_NAME}.launcher.sh"
-CMD_STRING="${PYTHON_BIN} -m MyModel.interpret.cache_activations hydra.job.chdir=false"
+CMD_STRING="${PYTHON_BIN} -m MyModel.interpret.cache_activations"
+if [[ -n "${CONFIG_NAME}" ]]; then
+    if [[ ! "${CONFIG_NAME}" =~ ^[A-Za-z0-9_./-]+$ ]]; then
+        echo "invalid Hydra CONFIG_NAME: ${CONFIG_NAME}" >&2
+        exit 1
+    fi
+    CMD_STRING+=" --config-name=${CONFIG_NAME}"
+fi
+CMD_STRING+=" hydra.job.chdir=false"
 HAS_SPLIT_OVERRIDE=0
 HAS_LAYER_OVERRIDE=0
 

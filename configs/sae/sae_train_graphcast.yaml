@@ -1,0 +1,15 @@
+# @package _global_
+# Adam, schedule, AuxK and dimensions inherit the established SAE setup.
+defaults:
+  - sae_train
+  - _self_
+
+normalisation_mode: sample_centered_unit_norm
+cache_dir: data/sae/layer${layer_index}_graphcast
+exp_name: "sae_l${layer_index}_m${sae.n_dict}_k${sae.k}_graphcast"
+
+sae:
+  encoder_bias: false
+  unit_norm_decoder: true
+  # This replaces the inherited step threshold for this experiment only.
+  dead_after_samples: 3000000

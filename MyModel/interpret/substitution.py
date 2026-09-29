@@ -123,6 +123,12 @@ def load_sae_checkpoint(
         k=int(payload["k"]),
         k_aux=int(payload.get("k_aux", 1)),
         aux_alpha=float(payload.get("aux_alpha", 0.03125)),
+        encoder_bias=bool(payload.get("encoder_bias", True)),
+        unit_norm_decoder=bool(payload.get("unit_norm_decoder", False)),
+        dead_after_samples=payload.get("dead_after_samples", None),
+        normalisation_mode=str(payload.get(
+            "normalisation_mode", "centered_mean_norm",
+        )),
     )
     sae.load_state_dict(payload["state_dict"])
     # Checkpoints written before normalisation modes were recorded use
@@ -401,7 +407,13 @@ class SAESubstitution:
             )
         # Keep the token axis intact while subtracting a position-dependent
         # mean. Only normalised vectors are flattened for the shared SAE.
-        normalised_full = (hidden_float - mean) * self.scale
+        sample_mode = (
+            self.sae.normalisation_mode == "sample_centered_unit_norm"
+        )
+        if sample_mode:
+            normalised_full = self.sae.normalise(hidden_float)
+        else:
+            normalised_full = (hidden_float - mean) * self.scale
         normalised = normalised_full.reshape(-1, hidden.shape[-1])
         recon, _, _ = self.sae(normalised)
 
@@ -413,7 +425,10 @@ class SAESubstitution:
         self._vectors[slot] += int(normalised.shape[0])
 
         recon_full = recon.reshape(hidden.shape)
-        restored = recon_full / self.scale + mean
+        if sample_mode:
+            restored = self.sae.denormalise(recon_full, reference=hidden_float)
+        else:
+            restored = recon_full / self.scale + mean
         return restored.to(hidden.dtype)
 
     def matched_noise(

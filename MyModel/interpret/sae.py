@@ -16,10 +16,8 @@ The TopK variant (Gao et al., 2024, arXiv:2406.04093) replaces the
 classic L1 penalty by a hard constraint that keeps only the ``k``
 largest activations.  Two properties matter here:
 
-* ``L0`` is exactly ``k`` by construction, so the sparsity level is a
-  stated quantity rather than an implicit consequence of a penalty
-  weight.  One can say "this atmospheric state is described by 32
-  features" without qualification.
+* ``L0`` is at most ``k``: TopK keeps at most that many positive
+  activations per vector, without tuning a sparsity penalty.
 * There is no activation shrinkage, which the L1 penalty introduces by
   pushing down the magnitude of the features it keeps as well as the
   ones it removes.
@@ -36,6 +34,7 @@ from typing import Dict, Optional, Tuple
 import torch
 
 # Internal modules
+from .activation_data import sample_normalisation
 
 
 main_logger = logging.getLogger(__name__)
@@ -88,10 +87,10 @@ class TopKSAE(torch.nn.Module):
     feature's activation magnitude, not its atom norm, carries the
     strength of the concept.
 
-    The module works in a normalised space where activations are
-    centred and rescaled so that ``E||z||_2 = sqrt(n_input)``.  The
-    centring vector and scale are stored as buffers, so a trained SAE
-    remains usable on raw activations via :py:meth:`normalise`.
+    Forward and encode always accept already normalized activations.
+    Legacy modes use dataset mean/scale buffers; GraphCast mode uses
+    per-vector feature centering and unit L2 norms in :py:meth:`normalise`.
+    Callers must normalize raw activations exactly once.
 
     Parameters
     ----------
@@ -102,11 +101,20 @@ class TopKSAE(torch.nn.Module):
         expansion factor; 4x is a reasonable starting point when the
         activation dataset is small.
     k : int, optional, default = 32
-        Number of latents kept per sample, i.e. the exact ``L0``.
+        Maximum number of positive latents kept per sample.
     k_aux : int, optional, default = 512
         Number of dead latents used by the AuxK revival term.
     aux_alpha : float, optional, default = 0.03125
         Weight of the AuxK term, ``1 / 32`` as in Gao et al. (2024).
+    encoder_bias : bool, optional, default = True
+        Learn an independent encoder bias; False in GraphCast mode.
+    unit_norm_decoder : bool, optional, default = False
+        Normalize dictionary rows in the main decoder forward pass.
+    dead_after_samples : int or None, optional, default = None
+        Consecutive missed samples defining a dead feature. None keeps
+        legacy step-based bookkeeping and the legacy state-dict schema.
+    normalisation_mode : str, optional, default = "centered_mean_norm"
+        Raw-input normalization used by normalise and denormalise.
 
     Attributes
     ----------
@@ -155,6 +163,10 @@ class TopKSAE(torch.nn.Module):
             k: int = 32,
             k_aux: int = 512,
             aux_alpha: float = 0.03125,
+            encoder_bias: bool = True,
+            unit_norm_decoder: bool = False,
+            dead_after_samples: Optional[int] = None,
+            normalisation_mode: str = "centered_mean_norm",
     ) -> None:
         super().__init__()
         self._validate_sizes(n_input, n_dict, k, k_aux)
@@ -163,6 +175,14 @@ class TopKSAE(torch.nn.Module):
         self.k = int(k)
         self.k_aux = int(k_aux)
         self.aux_alpha = float(aux_alpha)
+        self.encoder_bias = bool(encoder_bias)
+        self.unit_norm_decoder = bool(unit_norm_decoder)
+        if dead_after_samples is not None and dead_after_samples <= 0:
+            raise ValueError("dead_after_samples must be positive.")
+        self.dead_after_samples = (
+            None if dead_after_samples is None else int(dead_after_samples)
+        )
+        self.normalisation_mode = str(normalisation_mode)
 
         self.w_enc = torch.nn.Parameter(
             torch.zeros(self.n_dict, self.n_input)
@@ -170,7 +190,10 @@ class TopKSAE(torch.nn.Module):
         self.w_dec = torch.nn.Parameter(
             torch.zeros(self.n_dict, self.n_input)
         )
-        self.b_enc = torch.nn.Parameter(torch.zeros(self.n_dict))
+        if self.encoder_bias:
+            self.b_enc = torch.nn.Parameter(torch.zeros(self.n_dict))
+        else:
+            self.register_parameter("b_enc", None)
         self.b_dec = torch.nn.Parameter(torch.zeros(self.n_input))
 
         self.register_buffer(
@@ -183,6 +206,11 @@ class TopKSAE(torch.nn.Module):
             "last_fired",
             torch.zeros(self.n_dict, dtype=torch.long),
         )
+
+        if self.dead_after_samples is not None:
+            self.register_buffer(
+                "miss_counts", torch.zeros(self.n_dict, dtype=torch.long),
+            )
 
     def _load_from_state_dict(
             self,
@@ -331,12 +359,15 @@ class TopKSAE(torch.nn.Module):
         torch.Tensor
             Centred and rescaled activations.
         '''
+        if self.normalisation_mode == "sample_centered_unit_norm":
+            return sample_normalisation(in_tensor)[0]
         mean = self._mean_for(in_tensor)
         return (in_tensor - mean) * self.act_scale.to(in_tensor)
 
     def denormalise(
             self,
             in_tensor: torch.Tensor,
+            reference: Optional[torch.Tensor] = None,
     ) -> torch.Tensor:
         r'''
         Map normalised activations back to the raw space.
@@ -345,12 +376,21 @@ class TopKSAE(torch.nn.Module):
         ----------
         in_tensor : torch.Tensor
             Normalised activations with ``n_input`` trailing features.
+        reference : torch.Tensor or None
+            Original raw input, required for per-sample inversion.
 
         Returns
         -------
         torch.Tensor
             Activations in the original residual-stream space.
         '''
+        if self.normalisation_mode == "sample_centered_unit_norm":
+            if reference is None or reference.shape != in_tensor.shape:
+                raise ValueError(
+                    "Sample normalization needs a same-shaped raw reference."
+                )
+            _, mean, norm = sample_normalisation(reference)
+            return in_tensor * norm + mean
         mean = self._mean_for(in_tensor)
         return in_tensor / self.act_scale.to(in_tensor) + mean
 
@@ -374,7 +414,9 @@ class TopKSAE(torch.nn.Module):
             needed by the AuxK term.
         '''
         centred = in_tensor - self.b_dec
-        pre_acts = centred @ self.w_enc.T + self.b_enc
+        pre_acts = centred @ self.w_enc.T
+        if self.b_enc is not None:
+            pre_acts = pre_acts + self.b_enc
         acts = _topk_activation(pre_acts, self.k)
         return acts, pre_acts
 
@@ -395,7 +437,11 @@ class TopKSAE(torch.nn.Module):
         torch.Tensor
             Reconstruction shaped ``(n_samples, n_input)``.
         '''
-        return acts @ self.w_dec + self.b_dec
+        weights = self.w_dec
+        if self.unit_norm_decoder:
+            norms = weights.norm(dim=-1, keepdim=True).clamp_min(1e-8)
+            weights = weights / norms
+        return acts @ weights + self.b_dec
 
     def forward(
             self,
@@ -435,13 +481,14 @@ class TopKSAE(torch.nn.Module):
         recon = self.decode(acts)
         return recon, acts, pre_acts
 
+    @torch.no_grad()
     def update_firing(
             self,
             acts: torch.Tensor,
             step: int,
     ) -> torch.Tensor:
         r'''
-        Record which atoms fired at the given optimisation step.
+        Record firing using the selected step or missed-sample clock.
 
         Parameters
         ----------
@@ -456,7 +503,11 @@ class TopKSAE(torch.nn.Module):
             Boolean mask of atoms that fired in this batch.
         '''
         fired = (acts != 0).any(dim=0)
-        self.last_fired[fired] = int(step)
+        if self.dead_after_samples is None:
+            self.last_fired[fired] = int(step)
+        else:
+            self.miss_counts[fired] = 0
+            self.miss_counts[~fired] += int(acts.shape[0])
         return fired
 
     def dead_mask(
@@ -467,8 +518,8 @@ class TopKSAE(torch.nn.Module):
         r'''
         Return the mask of atoms considered dead.
 
-        An atom is dead when it has not fired for more than
-        ``dead_after_steps`` optimisation steps.
+        Legacy mode uses strictly more than ``dead_after_steps`` steps.
+        Sample mode uses at least ``dead_after_samples`` missed vectors.
 
         Parameters
         ----------
@@ -483,6 +534,8 @@ class TopKSAE(torch.nn.Module):
         torch.Tensor
             Boolean mask shaped ``(n_dict,)``.
         '''
+        if self.dead_after_samples is not None:
+            return self.miss_counts >= self.dead_after_samples
         age = int(step) - self.last_fired
         return age > int(dead_after_steps)
 
@@ -529,7 +582,8 @@ def initialise_sae(
         sae.w_dec.copy_(weights)
         renormalise_decoder(sae)
         sae.w_enc.copy_(sae.w_dec)
-        sae.b_enc.zero_()
+        if sae.b_enc is not None:
+            sae.b_enc.zero_()
         sae.b_dec.zero_()
 
 
@@ -578,12 +632,12 @@ def estimate_sae_loss(
         in_tensor: torch.Tensor,
         step: int = 0,
         dead_after_steps: int = 1220,
+        update_activity: bool = True,
 ) -> Tuple[torch.Tensor, Dict[str, float]]:
     r'''
     Estimate the TopK reconstruction loss with the AuxK term.
 
-    The objective has no L1 term: sparsity is enforced exactly by the
-    TopK selection, so ``L0`` equals ``sae.k`` by construction.  The
+    The objective has no L1 term: TopK limits ``L0`` to at most ``sae.k``.  The
     auxiliary term asks the currently dead atoms to reconstruct the
     residual left by the live ones, which pulls them back into use.
 
@@ -598,6 +652,11 @@ def estimate_sae_loss(
     dead_after_steps : int, optional, default = 1220
         Steps without firing after which an atom counts as dead.  At
         a batch size of 8192 this is roughly ten million tokens.
+        Ignored when the model uses sample-based bookkeeping.
+    update_activity : bool, optional, default = True
+        Update firing counters and enable AuxK. False evaluates only
+        reconstruction metrics without changing training state; dead_frac
+        is reported as zero in that evaluation mode.
 
     Returns
     -------
@@ -620,8 +679,16 @@ def estimate_sae_loss(
     residual = in_tensor - recon
     recon_loss = residual.pow(2).sum(dim=-1).mean()
 
-    sae.update_firing(acts, step=step)
-    dead = sae.dead_mask(step=step, dead_after_steps=dead_after_steps)
+    # Legacy loss updates the step clock before selecting dead features.
+    # Sample-based runs use the entry mask, as in GraphCast's forward pass.
+    if update_activity and sae.dead_after_samples is None:
+        sae.update_firing(acts, step=step)
+    dead = (
+        sae.dead_mask(step=step, dead_after_steps=dead_after_steps)
+        if update_activity else torch.zeros(
+            sae.n_dict, dtype=torch.bool, device=in_tensor.device,
+        )
+    )
     n_dead = int(dead.sum())
 
     loss = recon_loss
@@ -638,6 +705,9 @@ def estimate_sae_loss(
             .pow(2).sum(dim=-1).mean()
         )
         loss = loss + sae.aux_alpha * aux_loss
+
+    if update_activity and sae.dead_after_samples is not None:
+        sae.update_firing(acts, step=step)
 
     total_var = in_tensor.var(dim=0, unbiased=False).sum()
     metrics = {

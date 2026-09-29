@@ -72,6 +72,7 @@ _NORMALISATION_MODES = (
     _CENTERED_MEAN_NORM,
     _TOKEN_CENTERED_MEAN_NORM,
     _UNCENTERED_RMS,
+    "sample_centered_unit_norm",
 )
 
 
@@ -388,6 +389,13 @@ def _estimate_stats(
             f"{_NORMALISATION_MODES}, got {normalisation_mode!r}."
         )
 
+    if normalisation_mode == "sample_centered_unit_norm":
+        # Only discover the feature width; no dataset statistics are needed.
+        for batch in loader:
+            acts = _forward_activations(module, batch, recorder, device)
+            return torch.zeros(acts.shape[-1], dtype=torch.float32), 1.0
+        raise ValueError("Cannot cache activations from an empty loader.")
+
     if normalisation_mode == _UNCENTERED_RMS:
         squared_norm_sum = 0.0
         n_vectors = 0
@@ -663,6 +671,17 @@ def _resolve_stats(
     import numpy as np
     import torch
 
+    requested_mode = _normalisation_mode(cfg)
+    if requested_mode == "sample_centered_unit_norm":
+        if cfg.get("stats_from", "auto") not in (None, "", "auto"):
+            raise ValueError(
+                "Sample normalization does not use external statistics."
+            )
+        return _estimate_stats(
+            module, loader, recorder, device,
+            normalisation_mode=requested_mode,
+        )
+
     stats_from = cfg.get("stats_from", "auto")
     split = str(cfg.split)
     requested_mode = _normalisation_mode(cfg)
@@ -768,7 +787,9 @@ def _cache_activations(
     '''
     import numpy as np
 
-    from MyModel.interpret import normalise_activations
+    from MyModel.interpret import (
+        normalise_activations, sample_normalisation,
+    )
 
     n_available = len(loader.dataset)
     n_target = n_available
@@ -776,6 +797,9 @@ def _cache_activations(
         n_target = min(n_target, int(cfg.n_max_snapshots))
 
     cache = None
+    sample_mean_cache = None
+    sample_norm_cache = None
+    sample_mode = _normalisation_mode(cfg) == "sample_centered_unit_norm"
     times = np.zeros(n_target, dtype=np.float64)
     cursor = 0
     n_logged = 0
@@ -785,7 +809,10 @@ def _cache_activations(
         acts = _forward_activations(
             module, batch, recorder, device
         )
-        normed = normalise_activations(acts, mean.to(acts), scale)
+        if sample_mode:
+            normed, sample_mean, sample_norm = sample_normalisation(acts)
+        else:
+            normed = normalise_activations(acts, mean.to(acts), scale)
 
         if cache is None:
             cache = np.lib.format.open_memmap(
@@ -799,7 +826,26 @@ def _cache_activations(
                 ),
             )
 
+            if sample_mode:
+                base = Path(out_path)
+                shape = (n_target, normed.shape[1], 1)
+                sample_mean_cache = np.lib.format.open_memmap(
+                    base.with_name(f"{base.stem}_sample_mean.npy"),
+                    mode="w+", dtype=np.float32, shape=shape,
+                )
+                sample_norm_cache = np.lib.format.open_memmap(
+                    base.with_name(f"{base.stem}_sample_norm.npy"),
+                    mode="w+", dtype=np.float32, shape=shape,
+                )
+
         size = min(normed.shape[0], n_target - cursor)
+        if sample_mode:
+            sample_mean_cache[cursor:cursor + size] = (
+                sample_mean[:size].cpu().numpy()
+            )
+            sample_norm_cache[cursor:cursor + size] = (
+                sample_norm[:size].cpu().numpy()
+            )
         cache[cursor:cursor + size] = (
             normed[:size].half().cpu().numpy()
         )
@@ -816,7 +862,12 @@ def _cache_activations(
                 "Cached %d / %d snapshots", cursor, n_target
             )
 
+    if cache is None:
+        raise ValueError("Cannot write an empty activation cache.")
     cache.flush()
+    if sample_mode:
+        sample_mean_cache.flush()
+        sample_norm_cache.flush()
     main_logger.info("Wrote %s", out_path)
     return cursor, times[:cursor]
 
@@ -914,6 +965,10 @@ def cache_task(cfg: DictConfig) -> None:
         ckpt_path=str(cfg.get("ckpt_path", "")),
         load_ema=bool(cfg.get("load_ema", False)),
         normalisation_mode=np.asarray(_normalisation_mode(cfg)),
+        **({
+            "sample_mean_path": f"{cfg.split}_sample_mean.npy",
+            "sample_norm_path": f"{cfg.split}_sample_norm.npy",
+        } if _normalisation_mode(cfg) == "sample_centered_unit_norm" else {}),
     )
     main_logger.info(
         "Cached %d snapshots and wrote metadata", n_cached

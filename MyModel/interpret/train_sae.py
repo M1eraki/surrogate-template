@@ -61,6 +61,7 @@ _NORMALISATION_MODES = (
     "centered_mean_norm",
     "token_centered_mean_norm",
     "uncentered_rms",
+    "sample_centered_unit_norm",
 )
 
 
@@ -377,10 +378,6 @@ def _evaluate(
 
     was_training = sae.training
     sae.eval()
-    # estimate_sae_loss records which atoms fired, so evaluation would
-    # otherwise reset the dead-latent clock that AuxK depends on.
-    # Snapshot the bookkeeping and restore it afterwards.
-    saved_last_fired = sae.last_fired.clone()
     totals = {"recon_loss": 0.0, "explained_var": 0.0}
     n_batches = 0
     with torch.no_grad():
@@ -395,11 +392,11 @@ def _evaluate(
                 batch,
                 step=0,
                 dead_after_steps=2 ** 30,
+                update_activity=False,
             )
             totals["recon_loss"] += metrics["recon_loss"]
             totals["explained_var"] += metrics["explained_var"]
             n_batches += 1
-    sae.last_fired.copy_(saved_last_fired)
     if was_training:
         sae.train()
     if n_batches == 0:
@@ -465,6 +462,25 @@ def train_task(cfg: DictConfig) -> None:
             if "normalisation_mode" in metadata.files
             else "centered_mean_norm"
         )
+    expected_mode = cfg.get("normalisation_mode", normalisation_mode)
+    if expected_mode != normalisation_mode:
+        raise ValueError(
+            f"Requested {expected_mode!r}, but cache uses "
+            f"{normalisation_mode!r}. Select a matching cache."
+        )
+    if normalisation_mode == "sample_centered_unit_norm":
+        if not torch.equal(cache_mean, torch.zeros_like(cache_mean)):
+            raise ValueError("Sample-normalized cache needs zero mean marker.")
+        if cache_scale != 1.0:
+            raise ValueError(
+                "Sample-normalized cache needs unit scale marker."
+            )
+        if val_loader is not None:
+            val_path = Path(str(cfg.val_cache_path))
+            val_meta = val_path.with_name(f"{val_path.stem}_meta.npz")
+            with np.load(val_meta, allow_pickle=False) as metadata:
+                if str(metadata["normalisation_mode"].item()) != expected_mode:
+                    raise ValueError("Validation normalization must match.")
     main_logger.info(
         "Training-cache normalisation: %s from %s",
         normalisation_mode,
@@ -495,6 +511,10 @@ def train_task(cfg: DictConfig) -> None:
         k=cfg.sae.k,
         k_aux=cfg.sae.k_aux,
         aux_alpha=cfg.sae.aux_alpha,
+        encoder_bias=cfg.sae.get("encoder_bias", True),
+        unit_norm_decoder=cfg.sae.get("unit_norm_decoder", False),
+        dead_after_samples=cfg.sae.get("dead_after_samples", None),
+        normalisation_mode=normalisation_mode,
     )
     generator = None
     if cfg.get("seed", None) is not None:
@@ -551,6 +571,9 @@ def train_task(cfg: DictConfig) -> None:
                 "lr_schedule": "linear_warmup_cosine",
                 "min_lr": float(cfg.get("min_lr", 0.0)),
                 "dead_after_steps": int(cfg.dead_after_steps),
+                "dead_after_samples": sae.dead_after_samples,
+                "encoder_bias": sae.encoder_bias,
+                "unit_norm_decoder": sae.unit_norm_decoder,
                 "cache_path": str(cfg.cache_path),
                 "cache_meta_path": str(cache_meta_path),
                 "normalisation_mode": normalisation_mode,
@@ -671,6 +694,9 @@ def train_task(cfg: DictConfig) -> None:
             "cache_path": str(cfg.cache_path),
             "cache_meta_path": str(cache_meta_path),
             "normalisation_mode": normalisation_mode,
+            "encoder_bias": sae.encoder_bias,
+            "unit_norm_decoder": sae.unit_norm_decoder,
+            "dead_after_samples": sae.dead_after_samples,
         },
         out_dir / "sae.pt",
     )

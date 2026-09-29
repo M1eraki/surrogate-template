@@ -51,6 +51,7 @@ __all__ = [
     "compute_activation_stats",
     "decode_token_index",
     "normalise_activations",
+    "sample_normalisation",
     "token_coordinates",
 ]
 
@@ -190,10 +191,49 @@ def compute_activation_stats(
     return mean, scale
 
 
+def sample_normalisation(
+        activations: torch.Tensor,
+) -> Tuple[torch.Tensor, torch.Tensor, torch.Tensor]:
+    r'''
+    Centre each vector across features and give it unit L2 norm.
+
+    Parameters
+    ----------
+    activations : torch.Tensor
+        Raw activations with features on the last axis.
+
+    Returns
+    -------
+    tuple of torch.Tensor
+        Float32 normalized vectors, feature means, and clamped L2 norms.
+        The latter two retain a singleton feature axis for inversion.
+
+    Raises
+    ------
+    ValueError
+        If there is no nonempty feature axis.
+
+    Examples
+    --------
+    >>> x = torch.tensor([[1., 2., 3.]])
+    >>> z, mean, norm = sample_normalisation(x)
+    >>> bool(torch.allclose(z * norm + mean, x))
+    True
+    '''
+    if activations.ndim == 0 or activations.shape[-1] == 0:
+        raise ValueError("Expected a nonempty feature axis.")
+    raw = activations.float()
+    mean = raw.mean(dim=-1, keepdim=True)
+    centered = raw - mean
+    norm = centered.norm(dim=-1, keepdim=True).clamp_min(1e-6)
+    return centered / norm, mean, norm
+
+
 def normalise_activations(
         activations: torch.Tensor,
         mean: torch.Tensor,
         scale: float,
+        mode: str = "centered_mean_norm",
 ) -> torch.Tensor:
     r'''
     Centre and rescale activations for autoencoder training.
@@ -207,6 +247,9 @@ def normalise_activations(
         centring matrix shaped ``(n_tokens, n_features)``.
     scale : float
         Multiplicative scale applied after centring.
+    mode : str, optional, default = "centered_mean_norm"
+        sample_centered_unit_norm computes each vector's own statistics;
+        mean and scale are then unused. Other modes use supplied statistics.
 
     Returns
     -------
@@ -221,6 +264,8 @@ def normalise_activations(
     >>> out.shape
     torch.Size([8, 4])
     '''
+    if mode == "sample_centered_unit_norm":
+        return sample_normalisation(activations)[0]
     activations = activations.float()
     mean = torch.as_tensor(mean, dtype=torch.float32)
     if mean.ndim not in (1, 2) or mean.shape[-1] != activations.shape[-1]:

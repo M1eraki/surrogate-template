@@ -19,6 +19,11 @@
 # Usage:
 #   scripts/run_sae_sweep_tmux.sh
 #
+#   # GraphCast-style sweep
+#   CONFIG_NAME=sae/sae_train_graphcast \
+#       CACHE_DIR=data/sae/layer7_graphcast \
+#       scripts/run_sae_sweep_tmux.sh
+#
 #   # a narrower sweep
 #   SWEEP_M="4096" SWEEP_K="16 32 64" \
 #       scripts/run_sae_sweep_tmux.sh
@@ -42,6 +47,7 @@ SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 REPO_DIR="$(cd "${SCRIPT_DIR}/.." && pwd)"
 
 SESSION_NAME="${SESSION_NAME:-mymodel-sae-sweep}"
+CONFIG_NAME="${CONFIG_NAME:-}"
 CONDA_SH="${CONDA_SH:-/cerea_raid/users/chaopeng.ji/miniconda3/etc/profile.d/conda.sh}"
 CONDA_ENV_NAME="${CONDA_ENV_NAME:-MyModel}"
 LOG_ROOT="${LOG_ROOT:-${REPO_DIR}/logs/${SESSION_NAME}}"
@@ -59,6 +65,14 @@ CMD_FILE="${LOG_ROOT}/${RUN_NAME}.cmd"
 PID_FILE="${LOG_ROOT}/${RUN_NAME}.tmux_session"
 LAUNCHER_FILE="${LOG_ROOT}/${RUN_NAME}.launcher.sh"
 EXTRA_ARGS=""
+HYDRA_CONFIG_ARG=""
+if [[ -n "${CONFIG_NAME}" ]]; then
+    if [[ ! "${CONFIG_NAME}" =~ ^[A-Za-z0-9_./-]+$ ]]; then
+        echo "invalid Hydra CONFIG_NAME: ${CONFIG_NAME}" >&2
+        exit 1
+    fi
+    HYDRA_CONFIG_ARG="--config-name=${CONFIG_NAME}"
+fi
 
 mkdir -p "${LOG_ROOT}"
 
@@ -94,7 +108,7 @@ printf '%s\n' "# sweep m=[${SWEEP_M}] k=[${SWEEP_K}]" >> "${CMD_FILE}"
 for m in ${SWEEP_M}; do
     for k in ${SWEEP_K}; do
         printf '%s\n' \
-            "${PYTHON_BIN} -m MyModel.interpret.train_sae layer_index=${LAYER_INDEX} cache_dir=${CACHE_DIR} sae.n_dict=${m} sae.k=${k}" \
+            "${PYTHON_BIN} -m MyModel.interpret.train_sae ${HYDRA_CONFIG_ARG} hydra.job.chdir=false layer_index=${LAYER_INDEX} cache_dir=${CACHE_DIR} sae.n_dict=${m} sae.k=${k}" \
             >> "${CMD_FILE}"
     done
 done
@@ -143,7 +157,7 @@ for m in ${SWEEP_M}; do
     echo "[\$(stamp)] === m=\${m} k=\${k} lr=\${lr} k_aux=\${k_aux} ===" \\
         | tee -a "${LOG_FILE}"
 
-    if ${PYTHON_BIN} -m MyModel.interpret.train_sae hydra.job.chdir=false \\
+    if ${PYTHON_BIN} -m MyModel.interpret.train_sae ${HYDRA_CONFIG_ARG} hydra.job.chdir=false \\
         layer_index=${LAYER_INDEX} \\
         cache_dir=${CACHE_DIR} \\
         sae.n_dict="\${m}" \\
