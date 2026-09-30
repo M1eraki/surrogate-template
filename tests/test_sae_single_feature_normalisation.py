@@ -24,6 +24,22 @@ def test_raw_hidden_is_token_centred_before_flattening() -> None:
     torch.testing.assert_close(actual, expected)
 
 
+def test_raw_hidden_uses_graphcast_sample_normalisation() -> None:
+    hidden = torch.tensor(
+        [[[1.0, 2.0, 4.0, 8.0], [2.0, 3.0, 5.0, 9.0]]],
+        dtype=torch.float32,
+    )
+    mean = torch.zeros(4)
+
+    actual = _normalise_hidden_for_sae(
+        hidden, mean, 1.0, normalisation_mode="sample_centered_unit_norm"
+    )
+
+    centered = hidden - hidden.mean(dim=-1, keepdim=True)
+    expected = (centered / centered.norm(dim=-1, keepdim=True)).reshape(-1, 4)
+    torch.testing.assert_close(actual, expected)
+
+
 def test_event_initial_states_use_peak_date(tmp_path) -> None:
     path = tmp_path / "events.csv"
     path.write_text(
