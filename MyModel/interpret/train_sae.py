@@ -478,6 +478,45 @@ def _validate_strict_cache_contract(
                 )
 
 
+def _checkpoint_payload(
+        sae: object,
+        cfg: DictConfig,
+        freeze_decoder: bool,
+        cache_meta_path: object,
+        normalisation_mode: str,
+        checkpoint_kind: str,
+        training_step: int,
+        best_step: object,
+        best_val_recon_loss: object,
+) -> dict:
+    r"""Build the self-describing SAE checkpoint payload."""
+    return {
+        "state_dict": sae.state_dict(),
+        "n_input": sae.n_input,
+        "n_dict": sae.n_dict,
+        "k": sae.k,
+        "k_aux": sae.k_aux,
+        "aux_alpha": sae.aux_alpha,
+        "freeze_decoder": bool(freeze_decoder),
+        "cache_path": str(cfg.cache_path),
+        "cache_meta_path": str(cache_meta_path),
+        "normalisation_mode": str(normalisation_mode),
+        "encoder_bias": sae.encoder_bias,
+        "unit_norm_decoder": sae.unit_norm_decoder,
+        "dead_after_samples": sae.dead_after_samples,
+        "checkpoint_kind": str(checkpoint_kind),
+        "training_step": int(training_step),
+        "best_step": (
+            None if best_step is None else int(best_step)
+        ),
+        "best_val_recon_loss": (
+            None
+            if best_val_recon_loss is None
+            else float(best_val_recon_loss)
+        ),
+    }
+
+
 def train_task(cfg: DictConfig) -> None:
     r'''
     Train one sparse autoencoder from a cached activation file.
@@ -660,7 +699,11 @@ def train_task(cfg: DictConfig) -> None:
             }
         )
 
+    out_dir = Path(cfg.out_dir)
+    out_dir.mkdir(parents=True, exist_ok=True)
     history = []
+    best_val_recon_loss = None
+    best_step = None
     batches = _infinite_batches(train_loader)
     last_step = int(cfg.total_steps) - 1
     for step in range(int(cfg.total_steps)):
@@ -742,42 +785,75 @@ def train_task(cfg: DictConfig) -> None:
                 val_metrics["explained_var"],
                 gap,
             )
+            val_recon_loss = float(val_metrics["recon_loss"])
+            improved = (
+                np.isfinite(val_recon_loss)
+                and (
+                    best_val_recon_loss is None
+                    or val_recon_loss < best_val_recon_loss
+                )
+            )
+            if improved:
+                best_val_recon_loss = val_recon_loss
+                best_step = step
+                torch.save(
+                    _checkpoint_payload(
+                        sae=sae,
+                        cfg=cfg,
+                        freeze_decoder=freeze_decoder,
+                        cache_meta_path=cache_meta_path,
+                        normalisation_mode=normalisation_mode,
+                        checkpoint_kind="best_val_recon_loss",
+                        training_step=step,
+                        best_step=best_step,
+                        best_val_recon_loss=best_val_recon_loss,
+                    ),
+                    out_dir / "sae_best.pt",
+                )
+                main_logger.info(
+                    "Saved new best dictionary at step %d: "
+                    "val recon_loss %.6f",
+                    step,
+                    best_val_recon_loss,
+                )
             history.append(
                 {
                     "step": step,
+                    "val_recon_loss": val_recon_loss,
                     "val_explained_var":
                         val_metrics["explained_var"],
+                    "best_val_recon_loss": best_val_recon_loss,
+                    "is_best": improved,
                 }
             )
             if run_logger is not None:
+                logged_val_metrics = {
+                    "val/recon_loss": val_recon_loss,
+                    "val/explained_var":
+                        val_metrics["explained_var"],
+                    "val/train_val_gap": gap,
+                }
+                if best_val_recon_loss is not None:
+                    logged_val_metrics["val/best_recon_loss"] = (
+                        best_val_recon_loss
+                    )
                 run_logger.log_metrics(
-                    {
-                        "val/recon_loss": val_metrics["recon_loss"],
-                        "val/explained_var":
-                            val_metrics["explained_var"],
-                        "val/train_val_gap": gap,
-                    },
+                    logged_val_metrics,
                     step=step,
                 )
 
-    out_dir = Path(cfg.out_dir)
-    out_dir.mkdir(parents=True, exist_ok=True)
     torch.save(
-        {
-            "state_dict": sae.state_dict(),
-            "n_input": sae.n_input,
-            "n_dict": sae.n_dict,
-            "k": sae.k,
-            "k_aux": sae.k_aux,
-            "aux_alpha": sae.aux_alpha,
-            "freeze_decoder": freeze_decoder,
-            "cache_path": str(cfg.cache_path),
-            "cache_meta_path": str(cache_meta_path),
-            "normalisation_mode": normalisation_mode,
-            "encoder_bias": sae.encoder_bias,
-            "unit_norm_decoder": sae.unit_norm_decoder,
-            "dead_after_samples": sae.dead_after_samples,
-        },
+        _checkpoint_payload(
+            sae=sae,
+            cfg=cfg,
+            freeze_decoder=freeze_decoder,
+            cache_meta_path=cache_meta_path,
+            normalisation_mode=normalisation_mode,
+            checkpoint_kind="final",
+            training_step=last_step,
+            best_step=best_step,
+            best_val_recon_loss=best_val_recon_loss,
+        ),
         out_dir / "sae.pt",
     )
     with open(out_dir / "history.json", "w") as handle:

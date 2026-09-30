@@ -351,3 +351,76 @@ def test_feature_atlas_normalises_strict_raw_cache() -> None:
         rtol=1e-6, atol=1e-6,
     )
 
+
+def test_training_saves_lowest_validation_reconstruction_checkpoint(
+        tmp_path: Path, monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    from MyModel.interpret import train_sae as train_module
+
+    generator = torch.Generator().manual_seed(31)
+    for split in ("train", "val"):
+        values = torch.randn(4, 2, 4, generator=generator).numpy()
+        np.save(tmp_path / f"{split}.npy", values.astype(np.float32))
+        np.savez(
+            tmp_path / f"{split}_meta.npz",
+            mean=np.zeros(4, dtype=np.float32),
+            scale=np.float64(1.0),
+            normalisation_mode=np.asarray(STRICT_MODE),
+            cache_values=np.asarray("raw"),
+            cache_dtype=np.asarray("float32"),
+        )
+
+    validation_losses = iter((3.0, 1.0, 2.0))
+    validation_states = []
+
+    def fake_evaluate(sae, loader, device, n_batches):
+        validation_states.append({
+            key: value.detach().cpu().clone()
+            for key, value in sae.state_dict().items()
+        })
+        return {
+            "recon_loss": next(validation_losses),
+            "explained_var": 0.0,
+        }
+
+    monkeypatch.setattr(train_module, "_evaluate", fake_evaluate)
+    with initialize_config_dir(config_dir=str(CONFIGS), version_base=None):
+        cfg = compose(config_name="sae/sae_train_graphcast_strict")
+    cfg.cache_dir = str(tmp_path)
+    cfg.sae.n_input = 4
+    cfg.sae.n_dict = 8
+    cfg.sae.k = 2
+    cfg.sae.k_aux = 4
+    cfg.batch_size = 2
+    cfg.total_steps = 4
+    cfg.warmup_steps = 1
+    cfg.val_every = 1
+    cfg.val_batches = 1
+    cfg.log_every = 1
+    cfg.num_workers = 0
+    cfg.use_logger = False
+    cfg.device = "cpu"
+
+    train_module.train_task(cfg)
+
+    best = torch.load(
+        Path(cfg.out_dir) / "sae_best.pt",
+        map_location="cpu",
+        weights_only=False,
+    )
+    assert best["checkpoint_kind"] == "best_val_recon_loss"
+    assert best["training_step"] == 2
+    assert best["best_step"] == 2
+    assert best["best_val_recon_loss"] == pytest.approx(1.0)
+    for key, expected in validation_states[1].items():
+        torch.testing.assert_close(best["state_dict"][key], expected)
+
+    final = torch.load(
+        Path(cfg.out_dir) / "sae.pt",
+        map_location="cpu",
+        weights_only=False,
+    )
+    assert final["checkpoint_kind"] == "final"
+    assert final["training_step"] == 3
+    assert final["best_step"] == 2
+    assert final["best_val_recon_loss"] == pytest.approx(1.0)

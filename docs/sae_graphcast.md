@@ -135,6 +135,12 @@ bias。输出目录为 data/sae/layer7_graphcast_strict/dict_m<m>_k<k>。
 严格 raw float32 缓存约为对应 float16 缓存的两倍，旧
 layer7_graphcast 缓存不能复用。
 
+训练期间每次验证后都会比较 val/recon_loss。若该值有限且严格低于此前
+最佳值，则立即覆盖保存 sae_best.pt；训练全部完成后仍保存最终步模型为
+sae.pt。两个 checkpoint 都记录 best_step 和 best_val_recon_loss。
+Sweep 仍以 sae.pt 是否存在判断一个组合是否完整完成，因此只有
+sae_best.pt 的中断任务不会被误判为完成。
+
 ## 验证
 
 ```bash
