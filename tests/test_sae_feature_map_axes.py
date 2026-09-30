@@ -5,6 +5,51 @@ import pytest
 import evaluation.sae.plot_sae_feature_maps as feature_maps
 
 
+def test_to_model_grid_nearest_retains_patch_replication():
+    maps = np.arange(2 * 32 * 16, dtype=np.float64).reshape(2, 32, 16)
+    expected = np.repeat(np.repeat(maps, 2, axis=1), 2, axis=2)
+
+    actual = feature_maps._to_model_grid(maps, method="nearest")
+
+    np.testing.assert_array_equal(actual, expected)
+
+
+def test_to_model_grid_bilinear_has_model_shape_and_preserves_constant():
+    maps = np.full((3, 32, 16), 7.5, dtype=np.float64)
+
+    actual = feature_maps._to_model_grid(maps, method="bilinear")
+
+    assert actual.shape == (3, 64, 32)
+    np.testing.assert_allclose(actual, 7.5)
+
+
+def test_to_model_grid_bilinear_wraps_longitude_and_clamps_latitude():
+    maps = np.zeros((1, 32, 16), dtype=np.float64)
+    maps[:, -1, :] = 4.0
+
+    actual = feature_maps._to_model_grid(maps, method="bilinear")
+
+    # First output longitude is source index -0.25: 25% of the last
+    # longitude plus 75% of the first longitude.
+    np.testing.assert_allclose(actual[0, 0, :], 1.0)
+
+    latitude_edge = np.zeros((1, 32, 16), dtype=np.float64)
+    latitude_edge[:, :, 0] = 8.0
+    edge_actual = feature_maps._to_model_grid(
+        latitude_edge, method="bilinear",
+    )
+    # First output latitude is source index -0.25, so it clamps to the
+    # first source latitude instead of extrapolating beyond the pole.
+    np.testing.assert_allclose(edge_actual[0, :, 0], 8.0)
+
+
+def test_to_model_grid_rejects_unknown_method():
+    maps = np.zeros((1, 32, 16), dtype=np.float64)
+
+    with pytest.raises(ValueError, match="UPSAMPLE_METHOD"):
+        feature_maps._to_model_grid(maps, method="cubic")
+
+
 @pytest.mark.skipif(
     not feature_maps.HAS_CARTOPY,
     reason="Cartopy is required to verify geographic tick labels.",
