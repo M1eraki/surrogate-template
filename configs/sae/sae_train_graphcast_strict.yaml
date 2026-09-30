@@ -1,0 +1,18 @@
+# @package _global_
+# Strict GraphCast training while retaining the established Adam, schedule and AuxK.
+defaults:
+  - sae_train
+  - _self_
+
+normalisation_mode: sample_centered_unit_norm_online
+cache_dir: data/sae/layer${layer_index}_graphcast_strict
+in_memory: false
+batch_size: 128
+total_steps: 50000
+warmup_steps: 5000
+exp_name: "sae_l${layer_index}_m${sae.n_dict}_k${sae.k}_graphcast_strict"
+
+sae:
+  encoder_bias: false
+  unit_norm_decoder: true
+  dead_after_samples: 3000000

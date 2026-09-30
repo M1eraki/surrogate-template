@@ -79,6 +79,62 @@ python -m evaluation.sae.sae_temporal_spectrum \
 新增代码不会将正在运行的旧训练自动切换到新方案；如果同时启动
 新任务，GPU 显存、计算和主机 RAM 的竞争仍可能影响运行速度。
 
+
+## 严格 GraphCast 模式
+
+严格模式使用独立配置和目录，不会读取或覆盖上面的旧实验：
+
+~~~text
+模式                                    缓存内容            dtype    训练打乱
+sample_centered_unit_norm               已标准化激活        float16  全局 token
+sample_centered_unit_norm_online        原始模型激活        float32  逐时刻、时刻内
+~~~
+
+sample_centered_unit_norm_online 在 SAE forward 内依次执行逐向量减均值、
+除中心化 L2 范数、减共享 b_dec、线性 encoder、ReLU、TopK。缓存阶段不做
+这些变换，也不生成 *_sample_mean.npy 或 *_sample_norm.npy。每个时刻
+512 个 token 先在时刻内打乱，再分成四个 batch size 128 的 batch；任何
+训练 batch 都不会混合两个时刻。
+
+严格缓存的 train 和 val 可用以下命令依次提交：
+
+~~~bash
+CONFIG_NAME=sae/sae_cache_graphcast_strict \
+CUDA_DEVICES=0 \
+SESSION_NAME=sae-cache-graphcast-strict \
+bash scripts/run_cache_activations_tmux.sh \
+  training_run_dir=data/models/det_train_001
+~~~
+
+单个 (m, k) 组合保留 Adam、AuxK、warmup/cosine 和 W&B logger：
+
+~~~bash
+CONFIG_NAME=sae/sae_train_graphcast_strict \
+CUDA_DEVICES=0 \
+SESSION_NAME=sae-strict-m4096-k64 \
+bash scripts/run_train_sae_tmux.sh \
+  sae.n_dict=4096 sae.k=64
+~~~
+
+多个 (m, k) 组合可在一个 tmux 会话中顺序训练。use_logger=true 是
+继承的默认值，因此每个组合都会写入 W&B；exp_name 含有对应的 m 和 k：
+
+~~~bash
+CONFIG_NAME=sae/sae_train_graphcast_strict \
+CACHE_DIR=data/sae/layer7_graphcast_strict \
+SWEEP_M="2048 4096 8192" \
+SWEEP_K="16 32 64" \
+CUDA_DEVICES=0 \
+SESSION_NAME=sae-strict-sweep \
+bash scripts/run_sae_sweep_tmux.sh
+~~~
+
+严格配置固定 batch_size=128、total_steps=50000、
+warmup_steps=5000、dead_after_samples=3000000，并关闭 encoder
+bias。输出目录为 data/sae/layer7_graphcast_strict/dict_m<m>_k<k>。
+严格 raw float32 缓存约为对应 float16 缓存的两倍，旧
+layer7_graphcast 缓存不能复用。
+
 ## 验证
 
 ```bash

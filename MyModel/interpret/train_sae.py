@@ -13,6 +13,10 @@ whole activation set.  That matters: the 512 tokens of a single
 snapshot share a weather regime, and feeding them as one batch would
 let that regime dominate the gradient.
 
+The opt-in strict GraphCast mode is different: it shuffles snapshots, then
+tokens within each snapshot, and yields batches that never cross a snapshot
+boundary. Raw float32 vectors are normalized inside the SAE.
+
 Two control runs reuse this same script and the same cache, and both
 are prerequisites for taking any feature interpretation seriously:
 
@@ -62,7 +66,11 @@ _NORMALISATION_MODES = (
     "token_centered_mean_norm",
     "uncentered_rms",
     "sample_centered_unit_norm",
+    "sample_centered_unit_norm_online",
 )
+
+
+_STRICT_MODE = "sample_centered_unit_norm_online"
 
 
 def _validate_cache_mean_shape(
@@ -118,7 +126,30 @@ def _build_loader(
     '''
     from torch.utils.data import DataLoader
 
-    from MyModel.interpret import CachedActivationDataset
+    from MyModel.interpret import (
+        CachedActivationDataset,
+        SnapshotActivationBatchStream,
+    )
+
+    if str(cfg.get("normalisation_mode", "")) == _STRICT_MODE:
+        dataset = SnapshotActivationBatchStream(
+            cache_path,
+            batch_size=int(cfg.batch_size),
+            shuffle=shuffle,
+            seed=int(cfg.get("seed", 0) or 0),
+        )
+        main_logger.info(
+            "Loaded strict stream %s: %d snapshots x %d tokens, dim %d",
+            cache_path,
+            dataset.n_snapshots,
+            dataset.n_tokens,
+            dataset.n_features,
+        )
+        return DataLoader(
+            dataset,
+            batch_size=None,
+            num_workers=int(cfg.num_workers),
+        )
 
     dataset = CachedActivationDataset(
         cache_path,
@@ -407,6 +438,46 @@ def _evaluate(
     }
 
 
+def _validate_strict_cache_contract(
+        cache_path: object,
+        meta_path: object,
+) -> None:
+    r"""Require raw float32 arrays and explicit strict cache metadata."""
+    from pathlib import Path
+
+    import numpy as np
+
+    array = np.load(str(cache_path), mmap_mode="r")
+    if array.dtype != np.float32:
+        raise ValueError(
+            f"Strict GraphCast cache must be float32, got {array.dtype} "
+            f"at {cache_path}."
+        )
+    metadata_path = Path(str(meta_path))
+    if not metadata_path.exists():
+        raise FileNotFoundError(
+            f"Strict GraphCast cache metadata not found: {metadata_path}."
+        )
+    with np.load(metadata_path, allow_pickle=False) as metadata:
+        required = {
+            "normalisation_mode": _STRICT_MODE,
+            "cache_values": "raw",
+            "cache_dtype": "float32",
+        }
+        for key, expected in required.items():
+            if key not in metadata.files:
+                raise ValueError(
+                    f"Strict GraphCast metadata {metadata_path} is "
+                    f"missing {key!r}."
+                )
+            actual = str(metadata[key].item())
+            if actual != expected:
+                raise ValueError(
+                    f"Strict GraphCast metadata {key} must be "
+                    f"{expected!r}, got {actual!r}."
+                )
+
+
 def train_task(cfg: DictConfig) -> None:
     r'''
     Train one sparse autoencoder from a cached activation file.
@@ -468,12 +539,19 @@ def train_task(cfg: DictConfig) -> None:
             f"Requested {expected_mode!r}, but cache uses "
             f"{normalisation_mode!r}. Select a matching cache."
         )
-    if normalisation_mode == "sample_centered_unit_norm":
+    if normalisation_mode in {
+        "sample_centered_unit_norm",
+        _STRICT_MODE,
+    }:
         if not torch.equal(cache_mean, torch.zeros_like(cache_mean)):
             raise ValueError("Sample-normalized cache needs zero mean marker.")
         if cache_scale != 1.0:
             raise ValueError(
                 "Sample-normalized cache needs unit scale marker."
+            )
+        if normalisation_mode == _STRICT_MODE:
+            _validate_strict_cache_contract(
+                cfg.cache_path, cache_meta_path,
             )
         if val_loader is not None:
             val_path = Path(str(cfg.val_cache_path))
@@ -481,6 +559,8 @@ def train_task(cfg: DictConfig) -> None:
             with np.load(val_meta, allow_pickle=False) as metadata:
                 if str(metadata["normalisation_mode"].item()) != expected_mode:
                     raise ValueError("Validation normalization must match.")
+            if normalisation_mode == _STRICT_MODE:
+                _validate_strict_cache_contract(val_path, val_meta)
     main_logger.info(
         "Training-cache normalisation: %s from %s",
         normalisation_mode,
@@ -520,9 +600,9 @@ def train_task(cfg: DictConfig) -> None:
     if cfg.get("seed", None) is not None:
         generator = torch.Generator().manual_seed(int(cfg.seed))
     initialise_sae(sae, generator=generator)
-    # Training batches are already normalised. These buffers do not
-    # participate in forward(), but make sae.pt self-describing and
-    # safe to apply to raw residual-stream activations later.
+    # Legacy batches are already normalised; strict batches are raw and
+    # normalised inside forward(). The buffers keep every checkpoint
+    # self-describing for later analysis and substitution.
     sae.set_normalisation(cache_mean, cache_scale)
 
     freeze_decoder = bool(cfg.get("freeze_decoder", False))

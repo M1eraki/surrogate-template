@@ -30,7 +30,7 @@ from typing import Tuple
 # External modules
 import numpy as np
 import torch
-from torch.utils.data import Dataset
+from torch.utils.data import Dataset, IterableDataset
 
 # Internal modules
 # The token-centre coordinates are baked into the spherical RoPE layer
@@ -48,6 +48,7 @@ main_logger = logging.getLogger(__name__)
 
 __all__ = [
     "CachedActivationDataset",
+    "SnapshotActivationBatchStream",
     "compute_activation_stats",
     "decode_token_index",
     "normalise_activations",
@@ -264,7 +265,10 @@ def normalise_activations(
     >>> out.shape
     torch.Size([8, 4])
     '''
-    if mode == "sample_centered_unit_norm":
+    if mode in {
+        "sample_centered_unit_norm",
+        "sample_centered_unit_norm_online",
+    }:
         return sample_normalisation(activations)[0]
     activations = activations.float()
     mean = torch.as_tensor(mean, dtype=torch.float32)
@@ -412,7 +416,63 @@ class CachedActivationDataset(Dataset):
             happens here because the autoencoder trains in float32.
         '''
         snapshot, token = self.decode_index(index)
-        vector = np.asarray(
-            self.array[snapshot, token], dtype=np.float32
+        vector = np.array(
+            self.array[snapshot, token], dtype=np.float32, copy=True,
         )
         return torch.from_numpy(vector)
+
+
+class SnapshotActivationBatchStream(IterableDataset):
+    r'''Yield batches that never cross snapshot boundaries.
+
+    Snapshots are shuffled first, then token vectors are shuffled within
+    each snapshot. The raw float32 cache remains memory mapped.
+    '''
+
+    def __init__(
+            self,
+            cache_path: str,
+            batch_size: int,
+            shuffle: bool = True,
+            seed: int = 0,
+    ) -> None:
+        super().__init__()
+        if int(batch_size) <= 0:
+            raise ValueError("batch_size must be positive.")
+        array = np.load(cache_path, mmap_mode="r")
+        if array.ndim != 3:
+            raise ValueError(
+                "Expected a cache shaped (snapshot, token, feature), "
+                f"got {array.shape}."
+            )
+        self.cache_path = str(cache_path)
+        self.batch_size = int(batch_size)
+        self.shuffle = bool(shuffle)
+        self.seed = int(seed)
+        self.n_snapshots, self.n_tokens, self.n_features = map(
+            int, array.shape
+        )
+
+    def __iter__(self):
+        worker = torch.utils.data.get_worker_info()
+        worker_id = worker.id if worker is not None else 0
+        worker_count = worker.num_workers if worker is not None else 1
+        rng = np.random.default_rng(self.seed + 997 * worker_id)
+        snapshots = np.arange(self.n_snapshots)[
+            worker_id::worker_count
+        ].copy()
+        if self.shuffle:
+            rng.shuffle(snapshots)
+        array = np.load(self.cache_path, mmap_mode="r")
+        for snapshot in snapshots:
+            tokens = np.arange(self.n_tokens)
+            if self.shuffle:
+                rng.shuffle(tokens)
+            for start in range(0, self.n_tokens, self.batch_size):
+                selected = tokens[start:start + self.batch_size]
+                batch = np.array(
+                    array[int(snapshot), selected],
+                    dtype=np.float32,
+                    copy=True,
+                )
+                yield torch.from_numpy(batch)

@@ -34,6 +34,10 @@ and chooses one scalar so that
 and one cache-writing pass.  The default remains the centred mode so
 existing commands, caches and dictionaries keep their prior meaning.
 
+The strict sample_centered_unit_norm_online mode instead writes raw float32
+activations. Its SAE applies per-vector normalization online, so this cache
+is isolated from every normalized float16 cache.
+
 Validation and test caches skip the statistics passes and must reuse
 training metadata, so every split occupies the same activation space.
 
@@ -68,11 +72,14 @@ main_logger = logging.getLogger(__name__)
 _CENTERED_MEAN_NORM = "centered_mean_norm"
 _TOKEN_CENTERED_MEAN_NORM = "token_centered_mean_norm"
 _UNCENTERED_RMS = "uncentered_rms"
+_SAMPLE_CENTERED_UNIT_NORM = "sample_centered_unit_norm"
+_SAMPLE_CENTERED_UNIT_NORM_ONLINE = "sample_centered_unit_norm_online"
 _NORMALISATION_MODES = (
     _CENTERED_MEAN_NORM,
     _TOKEN_CENTERED_MEAN_NORM,
     _UNCENTERED_RMS,
-    "sample_centered_unit_norm",
+    _SAMPLE_CENTERED_UNIT_NORM,
+    _SAMPLE_CENTERED_UNIT_NORM_ONLINE,
 )
 
 
@@ -389,7 +396,10 @@ def _estimate_stats(
             f"{_NORMALISATION_MODES}, got {normalisation_mode!r}."
         )
 
-    if normalisation_mode == "sample_centered_unit_norm":
+    if normalisation_mode in {
+        _SAMPLE_CENTERED_UNIT_NORM,
+        _SAMPLE_CENTERED_UNIT_NORM_ONLINE,
+    }:
         # Only discover the feature width; no dataset statistics are needed.
         for batch in loader:
             acts = _forward_activations(module, batch, recorder, device)
@@ -672,7 +682,10 @@ def _resolve_stats(
     import torch
 
     requested_mode = _normalisation_mode(cfg)
-    if requested_mode == "sample_centered_unit_norm":
+    if requested_mode in {
+        _SAMPLE_CENTERED_UNIT_NORM,
+        _SAMPLE_CENTERED_UNIT_NORM_ONLINE,
+    }:
         if cfg.get("stats_from", "auto") not in (None, "", "auto"):
             raise ValueError(
                 "Sample normalization does not use external statistics."
@@ -799,7 +812,10 @@ def _cache_activations(
     cache = None
     sample_mean_cache = None
     sample_norm_cache = None
-    sample_mode = _normalisation_mode(cfg) == "sample_centered_unit_norm"
+    mode = _normalisation_mode(cfg)
+    sample_mode = mode == _SAMPLE_CENTERED_UNIT_NORM
+    online_mode = mode == _SAMPLE_CENTERED_UNIT_NORM_ONLINE
+    cache_dtype = np.float32 if online_mode else np.float16
     times = np.zeros(n_target, dtype=np.float64)
     cursor = 0
     n_logged = 0
@@ -809,26 +825,28 @@ def _cache_activations(
         acts = _forward_activations(
             module, batch, recorder, device
         )
-        if sample_mode:
-            normed, sample_mean, sample_norm = sample_normalisation(acts)
+        if online_mode:
+            stored = acts.float()
+        elif sample_mode:
+            stored, sample_mean, sample_norm = sample_normalisation(acts)
         else:
-            normed = normalise_activations(acts, mean.to(acts), scale)
+            stored = normalise_activations(acts, mean.to(acts), scale)
 
         if cache is None:
             cache = np.lib.format.open_memmap(
                 out_path,
                 mode="w+",
-                dtype=np.float16,
+                dtype=cache_dtype,
                 shape=(
                     n_target,
-                    normed.shape[1],
-                    normed.shape[2],
+                    stored.shape[1],
+                    stored.shape[2],
                 ),
             )
 
             if sample_mode:
                 base = Path(out_path)
-                shape = (n_target, normed.shape[1], 1)
+                shape = (n_target, stored.shape[1], 1)
                 sample_mean_cache = np.lib.format.open_memmap(
                     base.with_name(f"{base.stem}_sample_mean.npy"),
                     mode="w+", dtype=np.float32, shape=shape,
@@ -838,7 +856,7 @@ def _cache_activations(
                     mode="w+", dtype=np.float32, shape=shape,
                 )
 
-        size = min(normed.shape[0], n_target - cursor)
+        size = min(stored.shape[0], n_target - cursor)
         if sample_mode:
             sample_mean_cache[cursor:cursor + size] = (
                 sample_mean[:size].cpu().numpy()
@@ -846,9 +864,14 @@ def _cache_activations(
             sample_norm_cache[cursor:cursor + size] = (
                 sample_norm[:size].cpu().numpy()
             )
-        cache[cursor:cursor + size] = (
-            normed[:size].half().cpu().numpy()
-        )
+        if online_mode:
+            cache[cursor:cursor + size] = (
+                stored[:size].float().cpu().numpy()
+            )
+        else:
+            cache[cursor:cursor + size] = (
+                stored[:size].half().cpu().numpy()
+            )
         # The input window is state[:, :-1], so its timestamp is the
         # last entry of the time axis restricted to that window.
         batch_times = batch["time"][:, :-1][:, -1]
@@ -965,10 +988,20 @@ def cache_task(cfg: DictConfig) -> None:
         ckpt_path=str(cfg.get("ckpt_path", "")),
         load_ema=bool(cfg.get("load_ema", False)),
         normalisation_mode=np.asarray(_normalisation_mode(cfg)),
+        cache_values=np.asarray(
+            "raw"
+            if _normalisation_mode(cfg) == _SAMPLE_CENTERED_UNIT_NORM_ONLINE
+            else "normalised"
+        ),
+        cache_dtype=np.asarray(
+            "float32"
+            if _normalisation_mode(cfg) == _SAMPLE_CENTERED_UNIT_NORM_ONLINE
+            else "float16"
+        ),
         **({
             "sample_mean_path": f"{cfg.split}_sample_mean.npy",
             "sample_norm_path": f"{cfg.split}_sample_norm.npy",
-        } if _normalisation_mode(cfg) == "sample_centered_unit_norm" else {}),
+        } if _normalisation_mode(cfg) == _SAMPLE_CENTERED_UNIT_NORM else {}),
     )
     main_logger.info(
         "Cached %d snapshots and wrote metadata", n_cached

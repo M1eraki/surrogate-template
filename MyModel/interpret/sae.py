@@ -40,6 +40,13 @@ from .activation_data import sample_normalisation
 main_logger = logging.getLogger(__name__)
 
 
+_SAMPLE_MODES = {
+    "sample_centered_unit_norm",
+    "sample_centered_unit_norm_online",
+}
+_ONLINE_SAMPLE_MODE = "sample_centered_unit_norm_online"
+
+
 __all__ = [
     "TopKSAE",
     "estimate_sae_loss",
@@ -87,10 +94,9 @@ class TopKSAE(torch.nn.Module):
     feature's activation magnitude, not its atom norm, carries the
     strength of the concept.
 
-    Forward and encode always accept already normalized activations.
-    Legacy modes use dataset mean/scale buffers; GraphCast mode uses
-    per-vector feature centering and unit L2 norms in :py:meth:`normalise`.
-    Callers must normalize raw activations exactly once.
+    Legacy modes accept already normalized activations. Strict online
+    GraphCast mode accepts raw activations in both forward and encode,
+    applying per-vector centering and unit L2 normalization internally.
 
     Parameters
     ----------
@@ -359,7 +365,7 @@ class TopKSAE(torch.nn.Module):
         torch.Tensor
             Centred and rescaled activations.
         '''
-        if self.normalisation_mode == "sample_centered_unit_norm":
+        if self.normalisation_mode in _SAMPLE_MODES:
             return sample_normalisation(in_tensor)[0]
         mean = self._mean_for(in_tensor)
         return (in_tensor - mean) * self.act_scale.to(in_tensor)
@@ -384,7 +390,7 @@ class TopKSAE(torch.nn.Module):
         torch.Tensor
             Activations in the original residual-stream space.
         '''
-        if self.normalisation_mode == "sample_centered_unit_norm":
+        if self.normalisation_mode in _SAMPLE_MODES:
             if reference is None or reference.shape != in_tensor.shape:
                 raise ValueError(
                     "Sample normalization needs a same-shaped raw reference."
@@ -399,7 +405,8 @@ class TopKSAE(torch.nn.Module):
             in_tensor: torch.Tensor,
     ) -> Tuple[torch.Tensor, torch.Tensor]:
         r'''
-        Encode normalised activations into sparse feature activations.
+        Encode activations into sparse feature activations. Strict online
+        mode applies per-vector normalization before the linear map.
 
         Parameters
         ----------
@@ -413,10 +420,21 @@ class TopKSAE(torch.nn.Module):
             shaped ``(n_samples, n_dict)``.  The pre-activations are
             needed by the AuxK term.
         '''
-        centred = in_tensor - self.b_dec
+        encoder_input = (
+            self.normalise(in_tensor)
+            if self.normalisation_mode == _ONLINE_SAMPLE_MODE
+            else in_tensor
+        )
+        centred = encoder_input - self.b_dec
         pre_acts = centred @ self.w_enc.T
         if self.b_enc is not None:
             pre_acts = pre_acts + self.b_enc
+        if self.normalisation_mode == _ONLINE_SAMPLE_MODE:
+            dense_acts = torch.relu(pre_acts)
+            values, indices = dense_acts.topk(self.k, dim=-1)
+            acts = torch.zeros_like(dense_acts)
+            acts.scatter_(-1, indices, values)
+            return acts, dense_acts
         acts = _topk_activation(pre_acts, self.k)
         return acts, pre_acts
 
@@ -675,8 +693,13 @@ def estimate_sae_loss(
     >>> metrics["l0"]
     2.0
     '''
+    target = (
+        sae.normalise(in_tensor)
+        if sae.normalisation_mode == _ONLINE_SAMPLE_MODE
+        else in_tensor
+    )
     recon, acts, pre_acts = sae(in_tensor)
-    residual = in_tensor - recon
+    residual = target - recon
     recon_loss = residual.pow(2).sum(dim=-1).mean()
 
     # Legacy loss updates the step clock before selecting dead features.
@@ -709,7 +732,7 @@ def estimate_sae_loss(
     if update_activity and sae.dead_after_samples is not None:
         sae.update_firing(acts, step=step)
 
-    total_var = in_tensor.var(dim=0, unbiased=False).sum()
+    total_var = target.var(dim=0, unbiased=False).sum()
     metrics = {
         "recon_loss": float(recon_loss.detach()),
         "explained_var": float(

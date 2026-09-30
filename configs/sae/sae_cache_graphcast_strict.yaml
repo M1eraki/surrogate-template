@@ -1,0 +1,9 @@
+# @package _global_
+# Strict GraphCast cache: raw float32 activations, normalised online by SAE.
+defaults:
+  - sae_cache
+  - _self_
+
+normalisation_mode: sample_centered_unit_norm_online
+out_dir: data/sae/layer${layer_index}_graphcast_strict
+exp_name: "cache_l${layer_index}_${split}_graphcast_strict_${now:%Y-%m-%d}_${now:%H-%M-%S}"

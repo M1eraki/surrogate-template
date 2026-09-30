@@ -407,15 +407,24 @@ class SAESubstitution:
             )
         # Keep the token axis intact while subtracting a position-dependent
         # mean. Only normalised vectors are flattened for the shared SAE.
-        sample_mode = (
+        cached_sample_mode = (
             self.sae.normalisation_mode == "sample_centered_unit_norm"
         )
+        online_sample_mode = (
+            self.sae.normalisation_mode
+            == "sample_centered_unit_norm_online"
+        )
+        sample_mode = cached_sample_mode or online_sample_mode
         if sample_mode:
             normalised_full = self.sae.normalise(hidden_float)
         else:
             normalised_full = (hidden_float - mean) * self.scale
         normalised = normalised_full.reshape(-1, hidden.shape[-1])
-        recon, _, _ = self.sae(normalised)
+        sae_input = (
+            hidden_float.reshape(-1, hidden.shape[-1])
+            if online_sample_mode else normalised
+        )
+        recon, _, _ = self.sae(sae_input)
 
         slot = self._current_slot
         self._residual[slot] += float(

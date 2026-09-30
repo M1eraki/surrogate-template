@@ -30,6 +30,7 @@ each time.
 # Internal modules
 from .activation_data import (
     CachedActivationDataset,
+    SnapshotActivationBatchStream,
     compute_activation_stats,
     decode_token_index,
     normalise_activations,
@@ -54,6 +55,7 @@ from .substitution import (
 __all__ = [
     "ActivationRecorder",
     "CachedActivationDataset",
+    "SnapshotActivationBatchStream",
     "SAESubstitution",
     "TopKSAE",
     "compute_activation_stats",
