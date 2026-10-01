@@ -3,12 +3,14 @@ import pandas as pd
 import pytest
 
 from evaluation.sae.plot_sae_ural_blocking_daily_max_feature import (
+    build_parser,
     daily_times,
     filter_events,
     geopotential_to_height,
     panel_title,
     restore_feature_map,
     select_daily_winner,
+    validate_map_extent,
 )
 
 
@@ -89,3 +91,26 @@ def test_restore_feature_map_rejects_wrong_shape():
 
 def test_panel_title_contains_only_the_date():
     assert panel_title(np.datetime64("2020-05-24T00")) == "2020-05-24"
+
+
+def test_map_argument_defaults_match_requested_ural_domain():
+    args = build_parser().parse_args([])
+
+    assert args.z500_map_lon_min == 0.0
+    assert args.z500_map_lon_max == 140.0
+    assert args.z500_map_lat_min == 20.0
+    assert args.z500_map_lat_max == 90.0
+    assert args.z500_cmap == "RdBu_r"
+
+
+def test_validate_map_extent_requires_increasing_bounds():
+    assert validate_map_extent(0.0, 140.0, 20.0, 90.0) == (
+        0.0,
+        140.0,
+        20.0,
+        90.0,
+    )
+    with pytest.raises(ValueError, match="longitude minimum"):
+        validate_map_extent(140.0, 0.0, 20.0, 90.0)
+    with pytest.raises(ValueError, match="latitude minimum"):
+        validate_map_extent(0.0, 140.0, 90.0, 20.0)
