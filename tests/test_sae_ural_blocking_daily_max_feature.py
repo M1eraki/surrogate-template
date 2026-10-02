@@ -7,10 +7,12 @@ from evaluation.sae.plot_sae_ural_blocking_daily_max_feature import (
     daily_times,
     filter_events,
     geopotential_to_height,
+    normalise_longitude,
     panel_title,
     _prepare_display_fields,
     restore_feature_map,
     select_daily_winner,
+    select_regional_daily_winner,
     validate_map_extent,
 )
 
@@ -136,3 +138,51 @@ def test_prepare_display_fields_interpolates_ural_region():
     assert display.shape == (1, 5, 7)
     np.testing.assert_allclose(lon_plot[[0, -1]], [0.0, 60.0])
     np.testing.assert_allclose(lat_plot[[0, -1]], [20.0, 60.0])
+
+
+
+def test_select_regional_daily_winner_ignores_larger_global_peak():
+    activations = np.zeros((512, 4), dtype=np.float32)
+    activations[300, 3] = 9.0
+    activations[10, 1] = 5.0
+    token_lon = np.full(512, 200.0)
+    token_lat = np.zeros(512)
+    token_lon[10] = 50.0
+    token_lat[10] = 60.0
+
+    feature, token, peak, token_map = select_regional_daily_winner(
+        activations,
+        token_lon,
+        token_lat,
+        map_extent=(0.0, 140.0, 20.0, 90.0),
+    )
+
+    assert (feature, token, peak) == (1, 10, 5.0)
+    np.testing.assert_array_equal(
+        token_map,
+        activations[:, 1].reshape(32, 16),
+    )
+
+
+def test_select_regional_daily_winner_normalizes_west_longitudes():
+    activations = np.zeros((512, 3), dtype=np.float32)
+    activations[20, 2] = 4.0
+    token_lon = np.full(512, 180.0)
+    token_lat = np.zeros(512)
+    token_lon[20] = 355.0
+    token_lat[20] = 50.0
+
+    feature, token, peak, _ = select_regional_daily_winner(
+        activations,
+        token_lon,
+        token_lat,
+        map_extent=(-10.0, 60.0, 30.0, 70.0),
+    )
+
+    assert (feature, token, peak) == (2, 20, 4.0)
+
+
+
+def test_normalise_longitude_matches_regional_plot_coordinates():
+    assert normalise_longitude(351.5625) == pytest.approx(-8.4375)
+    assert normalise_longitude(36.5625) == pytest.approx(36.5625)
