@@ -13,7 +13,7 @@
 ## Global Constraints
 
 - `MODE=atlas` remains the default and preserves all existing atlas commands.
-- Online mode processes `SPLIT=test` and requires exactly 1,464 snapshots.
+- Online mode processes `SPLIT=test`, selects `[2020-01-01, 2021-01-01)` before inference, and requires exactly 1,464 selected snapshots.
 - The target strict checkpoint is `data/sae/layer7_graphcast_strict/dict_m4096_k64/sae_best.pt`.
 - The online SAE input must use the checkpoint-declared normalization mode and matching metadata.
 - No activation cache, `atlas.npz`, or `series.npy` may be written.
@@ -84,7 +84,7 @@ Use mock loaders, forecast modules, recorders, normalizers, and SAEs to assert:
 
 - every batch is normalized before `sae.encode`;
 - batch outputs are streamed through Task 1 helpers;
-- 1,464 total snapshots succeed;
+- the 2020 interval is selected before inference and 1,464 selected snapshots succeed;
 - 1,463 and 1,465 snapshots fail;
 - token counts other than 512 fail;
 - hidden width differing from `sae.n_input` fails;
@@ -102,7 +102,7 @@ Expected: failures for the missing online orchestration interfaces.
 
 Build an OmegaConf input containing the forecast run, checkpoint, EMA flag, batch size, worker count, and device; resolve it with `resolve_forecast_config`; instantiate the configured data module; build the deterministic test loader with `_build_loader`; load the module with `_load_module`; and capture block 7 with `ActivationRecorder` plus `_forward_activations`.
 
-Load normalization metadata with `load_normalisation`, load the SAE with `load_sae_checkpoint`, and validate modes using `_metadata_normalisation_mode` and `_validate_sae_cache_mode`. Normalize raw hidden states with `normalise_activations(..., mode=sae.normalisation_mode)`, flatten only for `sae.encode`, restore `(batch, 512, n_dict)`, update Task 1 totals, and finalize only after `_require_snapshot_count` accepts 1,464.
+Load normalization metadata with `load_normalisation`, load the SAE with `load_sae_checkpoint`, and validate modes using `_metadata_normalisation_mode` and `_validate_sae_cache_mode`. Select batch samples in `[2020-01-01, 2021-01-01)` before forecast inference. Normalize raw hidden states with `normalise_activations(..., mode=sae.normalisation_mode)`, flatten only for `sae.encode`, restore `(batch, 512, n_dict)`, update Task 1 totals, and finalize only after `_require_snapshot_count` accepts 1,464.
 
 Keep Torch, Hydra, Lightning, data-module, and model imports inside `_build_online_atlas` so atlas mode stays lightweight.
 

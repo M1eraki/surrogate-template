@@ -25,6 +25,7 @@ Online mode uses these environment variables:
 - `ONLINE_BATCH_SIZE`: number of forecast snapshots per forward pass; defaults to 16.
 - `ONLINE_NUM_WORKERS`: DataLoader worker count; defaults to 8.
 - `DEVICE`: optional explicit Torch device; otherwise CUDA is used when available.
+- `ONLINE_START_TIME` and `ONLINE_END_TIME`: half-open analysis-time interval; default to `2020-01-01` and `2021-01-01`.
 
 Existing plotting variables such as `N_FEATURES`, `RANK_BY`, `FIELD`, `UPSAMPLE`, `UPSAMPLE_METHOD`, and `OUTPUT_PATH` apply identically in both modes.
 
@@ -54,7 +55,7 @@ Online mode resolves the original forecast run configuration so it uses the same
 4. Attach `ActivationRecorder` to zero-based block index 7.
 5. For each batch, preprocess `state[:, :-1]`, execute the first forecast-network forward pass, and capture the residual stream shaped `(batch, 512, 1024)`.
 
-Online mode checks that the test loader contains exactly 1,464 snapshots. It reports the first and last test timestamps when those timestamps are available from the dataset. A different count is treated as an input error rather than silently producing a partial-year figure.
+The configured test store contains both 2020 and 2021. Online mode decodes each sample's last input-state timestamp, selects the half-open interval `[2020-01-01, 2021-01-01)` before forecast inference, and then requires exactly 1,464 selected snapshots. It reports the first and last selected timestamps. A different selected count is treated as an input error rather than silently producing a partial-year figure.
 
 ## SAE normalization and encoding
 
@@ -117,7 +118,7 @@ Tests cover:
 1. `MODE=atlas` remains the default.
 2. Invalid modes fail clearly.
 3. Online accumulation produces the same statistics as a reference full-tensor calculation on a small synthetic example.
-4. The 1,464-snapshot requirement is enforced.
+4. Samples outside `[2020-01-01, 2021-01-01)` are excluded before inference and the 1,464 selected-snapshot requirement is enforced.
 5. SAE and metadata normalization mismatches fail.
 6. Ranking an online atlas-like dictionary uses the existing `RANK_BY=total` logic.
 7. Online mode does not call `np.save`, `np.savez`, or create cache/atlas outputs.
