@@ -8,6 +8,7 @@ from evaluation.sae.plot_sae_ural_blocking_daily_max_feature import (
     filter_events,
     geopotential_to_height,
     panel_title,
+    _prepare_display_fields,
     restore_feature_map,
     select_daily_winner,
     validate_map_extent,
@@ -101,6 +102,8 @@ def test_map_argument_defaults_match_requested_ural_domain():
     assert args.z500_map_lat_min == 20.0
     assert args.z500_map_lat_max == 90.0
     assert args.z500_cmap == "RdBu_r"
+    assert args.display_interpolation_factor == 2
+    assert args.contour_levels == 24
 
 
 def test_validate_map_extent_requires_increasing_bounds():
@@ -114,3 +117,22 @@ def test_validate_map_extent_requires_increasing_bounds():
         validate_map_extent(140.0, 0.0, 20.0, 90.0)
     with pytest.raises(ValueError, match="latitude minimum"):
         validate_map_extent(0.0, 140.0, 90.0, 20.0)
+
+
+
+def test_prepare_display_fields_interpolates_ural_region():
+    longitude = np.asarray([0.0, 20.0, 40.0, 60.0])
+    latitude = np.asarray([20.0, 40.0, 60.0])
+    fields = np.arange(12, dtype=np.float32).reshape(1, 4, 3)
+
+    lon_plot, lat_plot, display = _prepare_display_fields(
+        fields,
+        longitude,
+        latitude,
+        map_extent=(0.0, 60.0, 20.0, 60.0),
+        factor=2,
+    )
+
+    assert display.shape == (1, 5, 7)
+    np.testing.assert_allclose(lon_plot[[0, -1]], [0.0, 60.0])
+    np.testing.assert_allclose(lat_plot[[0, -1]], [20.0, 60.0])
