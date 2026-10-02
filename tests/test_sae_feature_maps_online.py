@@ -8,6 +8,7 @@ from evaluation.sae.plot_sae_feature_maps import (
     _batch_analysis_times,
     _finalize_online_atlas,
     _new_online_totals,
+    _require_complete_time_grid,
     _require_snapshot_count,
     _select_online_time_window,
     _stream_online_loader,
@@ -387,7 +388,7 @@ def test_stream_online_loader_filters_period_before_forward():
         sae_path=Path("dict/sae_best.pt"),
         expected_snapshots=3,
         start_time="2020-01-01",
-        end_time="2021-01-01",
+        end_time="2020-01-01T18",
     )
 
     assert forwarded_sizes == [3]
@@ -441,3 +442,28 @@ def test_validate_online_metadata_accepts_matching_forecast_provenance():
     )
 
     assert mode == "sample_centered_unit_norm_online"
+
+
+
+def test_require_complete_time_grid_rejects_duplicate_and_missing_step():
+    stamps = np.asarray([
+        np.datetime64("2020-01-01T00", "h"),
+        np.datetime64("2020-01-01T06", "h"),
+        np.datetime64("2020-01-01T06", "h"),
+        np.datetime64("2020-01-01T18", "h"),
+    ])
+
+    with pytest.raises(ValueError, match="continuous 6-hour grid"):
+        _require_complete_time_grid(
+            stamps, "2020-01-01", "2020-01-02",
+        )
+
+
+def test_require_complete_time_grid_accepts_exact_half_open_interval():
+    stamps = np.arange(
+        np.datetime64("2020-01-01T00", "h"),
+        np.datetime64("2020-01-02T00", "h"),
+        np.timedelta64(6, "h"),
+    )
+
+    _require_complete_time_grid(stamps, "2020-01-01", "2020-01-02")
