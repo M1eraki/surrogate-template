@@ -12,6 +12,8 @@ from evaluation.sae.plot_sae_ural_blocking_daily_max_feature import (
     _prepare_display_fields,
     restore_feature_map,
     select_daily_winner,
+    select_daily_winner_for_scope,
+    select_regional_daily_winner,
     validate_map_extent,
 )
 
@@ -50,6 +52,71 @@ def test_select_daily_winner_uses_global_token_feature_maximum():
         token_map,
         activations[:, 3].reshape(32, 16),
     )
+
+
+def test_scope_dispatcher_selects_global_or_regional_winner():
+    activations = np.zeros((512, 4), dtype=np.float32)
+    activations[300, 3] = 9.0
+    activations[10, 1] = 5.0
+    token_lon = np.full(512, 200.0)
+    token_lat = np.zeros(512)
+    token_lon[10] = 50.0
+    token_lat[10] = 60.0
+    extent = (0.0, 140.0, 20.0, 90.0)
+
+    global_result = select_daily_winner_for_scope(
+        activations, "global", token_lon, token_lat, extent,
+    )
+    regional_result = select_daily_winner_for_scope(
+        activations, "region", token_lon, token_lat, extent,
+    )
+
+    assert global_result[:3] == (3, 300, 9.0)
+    assert regional_result[:3] == (1, 10, 5.0)
+    np.testing.assert_array_equal(
+        regional_result[3], activations[:, 1].reshape(32, 16),
+    )
+
+
+def test_regional_daily_winner_normalizes_west_longitudes():
+    activations = np.zeros((512, 3), dtype=np.float32)
+    activations[20, 2] = 4.0
+    token_lon = np.full(512, 180.0)
+    token_lat = np.zeros(512)
+    token_lon[20] = 355.0
+    token_lat[20] = 50.0
+
+    feature, token, peak, _ = select_regional_daily_winner(
+        activations,
+        token_lon,
+        token_lat,
+        map_extent=(-10.0, 60.0, 30.0, 70.0),
+    )
+
+    assert (feature, token, peak) == (2, 20, 4.0)
+
+
+def test_regional_daily_winner_rejects_empty_region():
+    activations = np.zeros((512, 3), dtype=np.float32)
+    token_lon = np.full(512, 200.0)
+    token_lat = np.zeros(512)
+
+    with pytest.raises(ValueError, match="No activation tokens"):
+        select_regional_daily_winner(
+            activations, token_lon, token_lat,
+            map_extent=(0.0, 140.0, 20.0, 90.0),
+        )
+
+
+def test_scope_dispatcher_rejects_unknown_scope():
+    with pytest.raises(ValueError, match="Unknown feature selection scope"):
+        select_daily_winner_for_scope(
+            np.zeros((512, 3), dtype=np.float32),
+            "local",
+            np.zeros(512),
+            np.zeros(512),
+            (0.0, 140.0, 20.0, 90.0),
+        )
 
 
 def test_select_daily_winner_rejects_wrong_token_axis():
@@ -109,6 +176,10 @@ def test_map_argument_defaults_match_requested_ural_domain():
     assert args.z500_cmap == "RdBu_r"
     assert args.display_interpolation_factor == 2
     assert args.contour_levels == 24
+    assert args.feature_selection_scope == "global"
+    assert build_parser().parse_args([
+        "--feature-selection-scope", "region",
+    ]).feature_selection_scope == "region"
 
 
 def test_validate_map_extent_requires_increasing_bounds():

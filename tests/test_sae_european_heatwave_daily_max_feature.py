@@ -31,6 +31,10 @@ def test_map_and_colormap_defaults_match_requested_europe_domain():
     assert args.display_interpolation_factor == 2
     assert args.contour_levels == 24
     assert args.truth_color_percentiles == "2,98"
+    assert args.feature_selection_scope == "global"
+    assert build_parser().parse_args([
+        "--feature-selection-scope", "region",
+    ]).feature_selection_scope == "region"
 
 
 def test_kelvin_to_celsius():
