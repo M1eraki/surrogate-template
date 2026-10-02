@@ -13,6 +13,7 @@ from evaluation.sae.plot_sae_feature_maps import (
     _stream_online_loader,
     _update_online_totals,
     _validate_online_batch,
+    _validate_online_metadata,
     _validate_online_normalisation,
 )
 
@@ -391,3 +392,52 @@ def test_stream_online_loader_filters_period_before_forward():
 
     assert forwarded_sizes == [3]
     assert int(atlas["n_snapshots"]) == 3
+
+
+
+@pytest.mark.parametrize(
+    ("changed", "message"),
+    [
+        ({"layer_index": 6}, "layer 6"),
+        ({"load_ema": False}, "load_ema=False"),
+        ({"ckpt_path": "data/models/other/best.ckpt"}, "checkpoint"),
+    ],
+)
+def test_validate_online_metadata_rejects_forecast_provenance_mismatch(
+        changed, message,
+):
+    metadata = {
+        "normalisation_mode": "sample_centered_unit_norm_online",
+        "layer_index": 7,
+        "load_ema": True,
+        "ckpt_path": "data/models/det_train_001/best.ckpt",
+    }
+    metadata.update(changed)
+
+    with pytest.raises(ValueError, match=message):
+        _validate_online_metadata(
+            sae=_FakeSAE(),
+            metadata=metadata,
+            meta_path=Path("train_meta.npz"),
+            layer_index=7,
+            checkpoint_path=Path("data/models/det_train_001/best.ckpt"),
+            load_ema=True,
+        )
+
+
+def test_validate_online_metadata_accepts_matching_forecast_provenance():
+    mode = _validate_online_metadata(
+        sae=_FakeSAE(),
+        metadata={
+            "normalisation_mode": "sample_centered_unit_norm_online",
+            "layer_index": 7,
+            "load_ema": True,
+            "ckpt_path": "data/models/det_train_001/best.ckpt",
+        },
+        meta_path=Path("train_meta.npz"),
+        layer_index=7,
+        checkpoint_path=Path("data/models/det_train_001/best.ckpt"),
+        load_ema=True,
+    )
+
+    assert mode == "sample_centered_unit_norm_online"
