@@ -6,7 +6,9 @@ import matplotlib.pyplot as plt
 from evaluation.sae.plot_sae_european_heatwave_daily_max_feature import (
     _event_output_path,
     _plot_event,
+    _prepare_display_fields,
     _regional_ticks,
+    _truth_percentile_norm,
     build_parser,
     kelvin_to_celsius,
     validate_t2m_fields,
@@ -21,6 +23,9 @@ def test_map_and_colormap_defaults_match_requested_europe_domain():
     assert args.lat_min == 30.0
     assert args.lat_max == 70.0
     assert args.t2m_cmap == "Spectral_r"
+    assert args.display_interpolation_factor == 8
+    assert args.contour_levels == 96
+    assert args.truth_color_percentiles == "2,98"
 
 
 def test_kelvin_to_celsius():
@@ -107,6 +112,36 @@ def test_european_map_panels_keep_regional_aspect_ratio(
     figure.canvas.draw()
     bounds = figure.axes[0].get_window_extent()
     panel_ratio = bounds.width / bounds.height
+    assert figure.axes[-2].get_title() == "SAE\nactivation"
+    assert figure.axes[-1].get_title() == "T2m\n[$^\\circ$C]"
     plt.close(figure)
 
     assert 1.5 < panel_ratio < 2.2
+
+
+
+def test_prepare_display_fields_interpolates_regional_grid():
+    longitude = np.asarray([350.0, 0.0, 10.0, 20.0])
+    latitude = np.asarray([30.0, 40.0, 50.0])
+    fields = np.arange(12, dtype=np.float32).reshape(1, 4, 3)
+
+    lon_plot, lat_plot, display = _prepare_display_fields(
+        fields,
+        longitude,
+        latitude,
+        map_extent=(-10.0, 20.0, 30.0, 50.0),
+        factor=2,
+    )
+
+    assert display.shape == (1, 5, 7)
+    np.testing.assert_allclose(lon_plot[[0, -1]], [-10.0, 20.0])
+    np.testing.assert_allclose(lat_plot[[0, -1]], [30.0, 50.0])
+
+
+def test_truth_percentile_norm_uses_requested_limits():
+    values = np.arange(101, dtype=np.float32)
+
+    norm = _truth_percentile_norm(values, "2,98")
+
+    assert norm.vmin == pytest.approx(2.0)
+    assert norm.vmax == pytest.approx(98.0)
