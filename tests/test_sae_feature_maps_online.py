@@ -5,9 +5,14 @@ import pytest
 import torch
 
 from evaluation.sae.plot_sae_feature_maps import (
+    _batch_analysis_times,
     _finalize_online_atlas,
     _new_online_totals,
+    _require_snapshot_count,
+    _stream_online_loader,
     _update_online_totals,
+    _validate_online_batch,
+    _validate_online_normalisation,
 )
 
 
@@ -111,3 +116,161 @@ def test_online_reductions_reject_invalid_activation_batches(bad):
 
     with pytest.raises(ValueError):
         _update_online_totals(totals, bad)
+
+
+class _FakeSAE:
+    n_input = 4
+    n_dict = 3
+    k = 2
+    normalisation_mode = "sample_centered_unit_norm_online"
+
+    def __init__(self, encoded_nonfinite: bool = False):
+        self.encoded_nonfinite = encoded_nonfinite
+        self.inputs = []
+
+    def encode(self, flat):
+        self.inputs.append(flat.detach().clone())
+        encoded = torch.zeros(
+            (flat.shape[0], self.n_dict),
+            dtype=flat.dtype,
+            device=flat.device,
+        )
+        encoded[:, 0] = flat[:, 0]
+        encoded[:, 1] = flat[:, 1]
+        if self.encoded_nonfinite:
+            encoded[0, 0] = float("nan")
+        return encoded, None
+
+
+def _identity_forward(module, batch, recorder, device):
+    del module, recorder
+    return batch.to(device)
+
+
+def test_stream_online_loader_normalizes_every_batch_before_encoding():
+    loader = [
+        torch.zeros((2, 512, 4), dtype=torch.float32),
+        torch.ones((1, 512, 4), dtype=torch.float32),
+    ]
+    sae = _FakeSAE()
+    normalized = []
+
+    def normalise(hidden, mean, scale, mode):
+        normalized.append((hidden.detach().clone(), mean, scale, mode))
+        return hidden + 1.0
+
+    token_lon = np.repeat(np.arange(32, dtype=np.float64), 16)
+    token_lat = np.tile(np.arange(16, dtype=np.float64), 32)
+    atlas = _stream_online_loader(
+        loader=loader,
+        module=object(),
+        recorder=object(),
+        sae=sae,
+        mean=torch.zeros(4),
+        scale=1.0,
+        device=torch.device("cpu"),
+        forward_activations=_identity_forward,
+        normalise_activations=normalise,
+        token_lon=token_lon,
+        token_lat=token_lat,
+        sae_path=Path("dict/sae_best.pt"),
+        expected_snapshots=3,
+    )
+
+    assert len(normalized) == 2
+    assert len(sae.inputs) == 2
+    assert all(call[3] == sae.normalisation_mode for call in normalized)
+    assert all(torch.all(encoded_input >= 1.0) for encoded_input in sae.inputs)
+    assert int(atlas["n_snapshots"]) == 3
+    assert atlas["geo_mean"].shape == (3, 32, 16)
+
+
+@pytest.mark.parametrize("actual", [1463, 1465])
+def test_require_snapshot_count_rejects_partial_or_extra_year(actual):
+    with pytest.raises(ValueError, match=r"1,464"):
+        _require_snapshot_count(actual)
+
+
+def test_require_snapshot_count_accepts_all_2020_six_hourly_times():
+    _require_snapshot_count(1464)
+
+
+@pytest.mark.parametrize(
+    ("shape", "message"),
+    [
+        ((2, 511, 4), "512 tokens"),
+        ((2, 512, 5), "input width 4"),
+    ],
+)
+def test_validate_online_batch_rejects_wrong_hidden_dimensions(shape, message):
+    with pytest.raises(ValueError, match=message):
+        _validate_online_batch(torch.zeros(shape), _FakeSAE())
+
+
+def test_validate_online_normalisation_rejects_metadata_mismatch():
+    sae = _FakeSAE()
+    info = {"normalisation_mode": "uncentered_rms"}
+
+    with pytest.raises(ValueError, match="uncentered_rms"):
+        _validate_online_normalisation(sae, info, Path("train_meta.npz"))
+
+
+@pytest.mark.parametrize("source", ["hidden", "encoded"])
+def test_stream_online_loader_reports_nonfinite_batch(source):
+    hidden = torch.zeros((1, 512, 4), dtype=torch.float32)
+    sae = _FakeSAE(encoded_nonfinite=(source == "encoded"))
+    if source == "hidden":
+        hidden[0, 0, 0] = float("nan")
+
+    with pytest.raises(ValueError, match=r"batch 1.*non-finite"):
+        _stream_online_loader(
+            loader=[hidden],
+            module=object(),
+            recorder=object(),
+            sae=sae,
+            mean=torch.zeros(4),
+            scale=1.0,
+            device=torch.device("cpu"),
+            forward_activations=_identity_forward,
+            normalise_activations=lambda value, mean, scale, mode: value,
+            token_lon=np.repeat(np.arange(32), 16),
+            token_lat=np.tile(np.arange(16), 32),
+            sae_path=Path("dict/sae_best.pt"),
+            expected_snapshots=1,
+        )
+
+
+def test_stream_online_loader_never_writes_cache_or_atlas(monkeypatch):
+    def forbidden(*args, **kwargs):
+        raise AssertionError("online statistics must not be persisted")
+
+    monkeypatch.setattr(np, "save", forbidden)
+    monkeypatch.setattr(np, "savez", forbidden)
+    _stream_online_loader(
+        loader=[torch.zeros((1, 512, 4))],
+        module=object(),
+        recorder=object(),
+        sae=_FakeSAE(),
+        mean=torch.zeros(4),
+        scale=1.0,
+        device=torch.device("cpu"),
+        forward_activations=_identity_forward,
+        normalise_activations=lambda value, mean, scale, mode: value,
+        token_lon=np.repeat(np.arange(32), 16),
+        token_lat=np.tile(np.arange(16), 32),
+        sae_path=Path("dict/sae_best.pt"),
+        expected_snapshots=1,
+    )
+
+
+
+def test_batch_analysis_times_use_last_input_state_time():
+    batch = {
+        "time": torch.tensor([
+            [10.0, 16.0],
+            [22.0, 28.0],
+        ])
+    }
+
+    np.testing.assert_array_equal(_batch_analysis_times(batch), [10.0, 22.0])
+    assert _batch_analysis_times(torch.zeros(1)) is None
