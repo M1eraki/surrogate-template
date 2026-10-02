@@ -128,7 +128,8 @@ git commit -m "test: cover online forecast SAE atlas"
 **Files:**
 - Modify: `evaluation/sae/plot_sae_feature_maps.py`
 - Modify: `tests/test_sae_feature_maps_online.py`
-- Test: existing feature-map tests located with `rg -l "plot_sae_feature_maps" tests`
+- Test: `tests/test_sae_feature_map_axes.py`
+- Test: `tests/test_sae_reorganization.py`
 
 **Interfaces:**
 - Consumes: `_load_atlas(ATLAS)` and Task 2 `_build_online_atlas()`.
@@ -159,11 +160,9 @@ Run:
 ```bash
 /cerea_raid/users/chaopeng.ji/miniconda3/envs/MyModel/bin/python -m pytest -q -o addopts='' \
   tests/test_sae_feature_maps_online.py \
-  tests/test_sae_feature_maps_bilinear.py \
-  tests/test_sae_feature_maps_layout.py
+  tests/test_sae_feature_map_axes.py \
+  tests/test_sae_reorganization.py
 ```
-
-If either named existing test file is absent, use `rg -l "plot_sae_feature_maps" tests` and run every returned test file.
 
 Expected: all selected tests pass.
 
