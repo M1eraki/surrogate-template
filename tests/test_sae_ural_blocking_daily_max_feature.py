@@ -3,6 +3,7 @@ import pandas as pd
 import pytest
 
 from evaluation.sae.plot_sae_ural_blocking_daily_max_feature import (
+    SAE_PATH,
     build_parser,
     daily_times,
     filter_events,
@@ -13,6 +14,10 @@ from evaluation.sae.plot_sae_ural_blocking_daily_max_feature import (
     select_daily_winner,
     validate_map_extent,
 )
+
+
+def test_default_sae_checkpoint_is_best_checkpoint():
+    assert SAE_PATH.name == "sae_best.pt"
 
 
 def test_daily_times_include_start_and_end_at_00_utc():

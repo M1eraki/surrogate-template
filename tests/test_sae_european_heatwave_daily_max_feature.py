@@ -4,6 +4,7 @@ import pytest
 import matplotlib.pyplot as plt
 
 from evaluation.sae.plot_sae_european_heatwave_daily_max_feature import (
+    SAE_PATH,
     _event_output_path,
     _plot_event,
     _prepare_display_fields,
@@ -13,6 +14,10 @@ from evaluation.sae.plot_sae_european_heatwave_daily_max_feature import (
     kelvin_to_celsius,
     validate_t2m_fields,
 )
+
+
+def test_default_sae_checkpoint_is_best_checkpoint():
+    assert SAE_PATH.name == "sae_best.pt"
 
 
 def test_map_and_colormap_defaults_match_requested_europe_domain():
