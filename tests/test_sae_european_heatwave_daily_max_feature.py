@@ -23,8 +23,8 @@ def test_map_and_colormap_defaults_match_requested_europe_domain():
     assert args.lat_min == 30.0
     assert args.lat_max == 70.0
     assert args.t2m_cmap == "Spectral_r"
-    assert args.display_interpolation_factor == 8
-    assert args.contour_levels == 96
+    assert args.display_interpolation_factor == 4
+    assert args.contour_levels == 48
     assert args.truth_color_percentiles == "2,98"
 
 
@@ -112,8 +112,21 @@ def test_european_map_panels_keep_regional_aspect_ratio(
     figure.canvas.draw()
     bounds = figure.axes[0].get_window_extent()
     panel_ratio = bounds.width / bounds.height
-    assert figure.axes[-2].get_title() == "SAE\nactivation"
-    assert figure.axes[-1].get_title() == "T2m\n[$^\\circ$C]"
+    activation_bar = figure.axes[-2]
+    t2m_bar = figure.axes[-1]
+    assert activation_bar.yaxis.label.get_text() == "SAE activation"
+    assert t2m_bar.yaxis.label.get_text() == "T2m [$^\\circ$C]"
+    assert activation_bar.yaxis.label.get_rotation() == 90.0
+    assert t2m_bar.yaxis.label.get_rotation() == 90.0
+    assert len(activation_bar.get_yticks()) == 4
+    assert len(t2m_bar.get_yticks()) == 4
+    activation_labels = [
+        item.get_text() for item in activation_bar.get_yticklabels()
+    ]
+    t2m_labels = [item.get_text() for item in t2m_bar.get_yticklabels()]
+    assert all(label.count(".") == 1 for label in activation_labels)
+    assert all(len(label.rsplit(".", 1)[-1]) == 2 for label in activation_labels)
+    assert all("." not in label for label in t2m_labels)
     plt.close(figure)
 
     assert 1.5 < panel_ratio < 2.2
