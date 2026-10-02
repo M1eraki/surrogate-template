@@ -1,12 +1,15 @@
 import numpy as np
 import pandas as pd
 import pytest
+import xarray as xr
 
 from evaluation.sae.plot_sae_ural_blocking_daily_max_feature import (
     SAE_PATH,
+    _event_output_path,
     build_parser,
     daily_times,
     filter_events,
+    geopotential_anomaly_to_height,
     geopotential_to_height,
     panel_title,
     _prepare_display_fields,
@@ -14,7 +17,9 @@ from evaluation.sae.plot_sae_ural_blocking_daily_max_feature import (
     select_daily_winner,
     select_daily_winner_for_scope,
     select_regional_daily_winner,
+    select_z500_climatology,
     validate_map_extent,
+    z500_anomaly_norm,
 )
 
 
@@ -137,6 +142,101 @@ def test_filter_events_rejects_unknown_id():
 
     with pytest.raises(ValueError, match="Unknown EVENT_IDS: 9"):
         filter_events(events, "9")
+
+
+def _synthetic_climatology() -> xr.Dataset:
+    values = np.zeros((1, 2, 2, 1, 2, 2), dtype=np.float32)
+    values[0, 0, 0, 0] = np.asarray([[10.0, 11.0], [12.0, 13.0]])
+    values[0, 1, 0, 0] = 20.0
+    values[0, 0, 1, 0] = 30.0
+    return xr.Dataset(
+        {
+            "climatology": (
+                (
+                    "var_name", "hour", "dayofyear", "level",
+                    "longitude", "latitude",
+                ),
+                values,
+            ),
+        },
+        coords={
+            "var_name": ["geopotential"],
+            "hour": [0, 6],
+            "dayofyear": [60, 61],
+            "level": [500],
+            "longitude": [0.0, 5.625],
+            "latitude": [30.0, 35.625],
+        },
+    )
+
+
+def test_select_z500_climatology_matches_exact_hour_and_leap_day():
+    dataset = _synthetic_climatology()
+
+    selected = select_z500_climatology(
+        dataset,
+        np.asarray([np.datetime64("2020-02-29T00")]),
+        truth_longitude=np.asarray([0.0, 5.625]),
+        truth_latitude=np.asarray([30.0, 35.625]),
+    )
+
+    assert selected.shape == (1, 2, 2)
+    np.testing.assert_array_equal(
+        selected[0], np.asarray([[10.0, 11.0], [12.0, 13.0]]),
+    )
+
+
+def test_select_z500_climatology_rejects_missing_hour():
+    with pytest.raises(ValueError, match="hour.*3|3.*hour"):
+        select_z500_climatology(
+            _synthetic_climatology(),
+            np.asarray([np.datetime64("2020-02-29T03")]),
+            truth_longitude=np.asarray([0.0, 5.625]),
+            truth_latitude=np.asarray([30.0, 35.625]),
+        )
+
+
+def test_select_z500_climatology_rejects_spatial_coordinate_mismatch():
+    with pytest.raises(ValueError, match="longitude coordinates"):
+        select_z500_climatology(
+            _synthetic_climatology(),
+            np.asarray([np.datetime64("2020-02-29T00")]),
+            truth_longitude=np.asarray([0.0, 6.0]),
+            truth_latitude=np.asarray([30.0, 35.625]),
+        )
+
+
+def test_geopotential_anomaly_to_height_subtracts_climatology():
+    actual = geopotential_anomaly_to_height(
+        np.asarray([9806.65, -9806.65]),
+        np.asarray([0.0, 0.0]),
+    )
+
+    np.testing.assert_allclose(actual, [1000.0, -1000.0])
+
+
+def test_z500_anomaly_norm_is_zero_centered_and_symmetric():
+    norm = z500_anomaly_norm(np.asarray([-20.0, 10.0]))
+
+    assert norm.vmin == -20.0
+    assert norm.vcenter == 0.0
+    assert norm.vmax == 20.0
+
+
+def test_event_output_path_identifies_z500_anomaly(monkeypatch, tmp_path):
+    monkeypatch.setattr(
+        "evaluation.sae.plot_sae_ural_blocking_daily_max_feature.OUTPUT_DIR",
+        tmp_path,
+    )
+    event = pd.Series({
+        "event_id": 1,
+        "start_date": pd.Timestamp("2020-05-24"),
+        "end_date": pd.Timestamp("2020-05-28"),
+    })
+
+    assert _event_output_path(event).name == (
+        "event_01_20200524_20200528_daily_max_feature_z500_anomaly.png"
+    )
 
 
 def test_geopotential_height_divides_by_standard_gravity():
