@@ -9,6 +9,7 @@ from evaluation.sae.plot_sae_feature_maps import (
     _finalize_online_atlas,
     _new_online_totals,
     _require_snapshot_count,
+    _select_online_time_window,
     _stream_online_loader,
     _update_online_totals,
     _validate_online_batch,
@@ -274,3 +275,119 @@ def test_batch_analysis_times_use_last_input_state_time():
 
     np.testing.assert_array_equal(_batch_analysis_times(batch), [10.0, 22.0])
     assert _batch_analysis_times(torch.zeros(1)) is None
+
+
+def test_mode_defaults_to_atlas(monkeypatch):
+    monkeypatch.delenv("MODE", raising=False)
+    import importlib
+    import evaluation.sae.plot_sae_feature_maps as feature_maps
+
+    reloaded = importlib.reload(feature_maps)
+    assert reloaded.MODE == "atlas"
+
+
+def test_load_feature_statistics_routes_atlas_without_online_initialization(
+        monkeypatch,
+):
+    import evaluation.sae.plot_sae_feature_maps as feature_maps
+
+    sentinel = {"source": "atlas"}
+    monkeypatch.setattr(feature_maps, "_load_atlas", lambda path: sentinel)
+
+    def forbidden():
+        raise AssertionError("atlas mode initialized online dependencies")
+
+    monkeypatch.setattr(feature_maps, "_build_online_atlas", forbidden)
+
+    assert feature_maps._load_feature_statistics("atlas") is sentinel
+
+
+def test_load_feature_statistics_routes_online_without_loading_atlas(
+        monkeypatch,
+):
+    import evaluation.sae.plot_sae_feature_maps as feature_maps
+
+    sentinel = {"source": "online"}
+    monkeypatch.setattr(feature_maps, "_build_online_atlas", lambda: sentinel)
+
+    def forbidden(path):
+        raise AssertionError(f"online mode loaded atlas {path}")
+
+    monkeypatch.setattr(feature_maps, "_load_atlas", forbidden)
+
+    assert feature_maps._load_feature_statistics("online") is sentinel
+
+
+def test_load_feature_statistics_rejects_unknown_mode():
+    import evaluation.sae.plot_sae_feature_maps as feature_maps
+
+    with pytest.raises(ValueError, match=r"atlas.*online"):
+        feature_maps._load_feature_statistics("cached")
+
+
+
+def _unix_ns_float(timestamp: str) -> float:
+    return float(np.datetime64(timestamp, "ns").astype(np.int64))
+
+
+def test_select_online_time_window_keeps_only_2020_samples():
+    batch = {
+        "time": torch.tensor([
+            [_unix_ns_float("2019-12-31T18"), _unix_ns_float("2020-01-01T00")],
+            [_unix_ns_float("2020-12-31T18"), _unix_ns_float("2021-01-01T00")],
+            [_unix_ns_float("2021-01-01T00"), _unix_ns_float("2021-01-01T06")],
+        ], dtype=torch.float64),
+        "hidden": torch.arange(3 * 512 * 4, dtype=torch.float32).reshape(
+            3, 512, 4,
+        ),
+    }
+
+    selected, stamps = _select_online_time_window(
+        batch, "2020-01-01", "2021-01-01",
+    )
+
+    assert selected["hidden"].shape == (1, 512, 4)
+    assert torch.equal(selected["hidden"], batch["hidden"][1:2])
+    np.testing.assert_array_equal(
+        stamps, np.asarray([np.datetime64("2020-12-31T18", "h")]),
+    )
+
+
+def test_stream_online_loader_filters_period_before_forward():
+    times = torch.tensor([
+        [_unix_ns_float("2020-01-01T00"), _unix_ns_float("2020-01-01T06")],
+        [_unix_ns_float("2020-01-01T06"), _unix_ns_float("2020-01-01T12")],
+        [_unix_ns_float("2020-01-01T12"), _unix_ns_float("2020-01-01T18")],
+        [_unix_ns_float("2021-01-01T00"), _unix_ns_float("2021-01-01T06")],
+    ], dtype=torch.float64)
+    batch = {
+        "time": times,
+        "hidden": torch.ones((4, 512, 4), dtype=torch.float32),
+    }
+    forwarded_sizes = []
+
+    def forward(module, selected, recorder, device):
+        del module, recorder, device
+        forwarded_sizes.append(int(selected["hidden"].shape[0]))
+        return selected["hidden"]
+
+    atlas = _stream_online_loader(
+        loader=[batch],
+        module=object(),
+        recorder=object(),
+        sae=_FakeSAE(),
+        mean=torch.zeros(4),
+        scale=1.0,
+        device=torch.device("cpu"),
+        forward_activations=forward,
+        normalise_activations=lambda value, mean, scale, mode: value,
+        token_lon=np.repeat(np.arange(32), 16),
+        token_lat=np.tile(np.arange(16), 32),
+        sae_path=Path("dict/sae_best.pt"),
+        expected_snapshots=3,
+        start_time="2020-01-01",
+        end_time="2021-01-01",
+    )
+
+    assert forwarded_sizes == [3]
+    assert int(atlas["n_snapshots"]) == 3
