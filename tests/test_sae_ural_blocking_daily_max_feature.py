@@ -3,6 +3,7 @@ import pandas as pd
 import pytest
 import xarray as xr
 
+import evaluation.sae.plot_sae_ural_blocking_daily_max_feature as ural
 from evaluation.sae.plot_sae_ural_blocking_daily_max_feature import (
     SAE_PATH,
     _event_output_path,
@@ -25,6 +26,86 @@ from evaluation.sae.plot_sae_ural_blocking_daily_max_feature import (
 
 def test_default_sae_checkpoint_is_best_checkpoint():
     assert SAE_PATH.name == "sae_best.pt"
+
+
+def test_feature_cmap_and_global_flag_defaults():
+    args = build_parser().parse_args([])
+
+    assert args.feature_cmap == "Greys"
+    assert args.global_map is True
+    assert not build_parser().parse_args(["--no-global-map"]).global_map
+
+
+def test_global_output_path_does_not_replace_regional_figure():
+    event = pd.Series({
+        "event_id": 3,
+        "start_date": pd.Timestamp("2020-09-25"),
+        "end_date": pd.Timestamp("2020-10-05"),
+    })
+
+    regional = _event_output_path(event, "raw")
+    global_path = _event_output_path(event, "raw", global_map=True)
+
+    assert regional.name.endswith("_z500.png")
+    assert global_path.name.endswith("_z500_global.png")
+
+
+def test_map_tick_steps_widen_for_the_globe():
+    assert ural.map_tick_steps((0.0, 140.0, 20.0, 90.0)) == (30.0, 20.0)
+    assert ural.map_tick_steps(ural.GLOBAL_EXTENT) == (60.0, 30.0)
+
+
+def test_zero_activation_points_are_shared_with_heatwave_view():
+    from evaluation.sae import plot_sae_european_heatwave_daily_max_feature
+
+    assert (
+        plot_sae_european_heatwave_daily_max_feature.zero_activation_points
+        is ural.zero_activation_points
+    )
+    assert (
+        plot_sae_european_heatwave_daily_max_feature.DEFAULT_FEATURE_CMAP
+        == ural.DEFAULT_FEATURE_CMAP
+    )
+
+
+def test_plot_event_marks_zero_tokens_on_global_feature_row(tmp_path):
+    event = pd.Series({
+        "event_id": 3,
+        "start_date": pd.Timestamp("2020-09-25"),
+        "end_date": pd.Timestamp("2020-09-25"),
+    })
+    token_map = np.ones((32, 16), dtype=np.float32)
+    token_map.ravel()[:3] = 0.0
+    token_lon = np.linspace(0.0, 354.375, 512)
+    token_lat = np.linspace(-80.0, 80.0, 512)
+    zero_points = [ural.zero_activation_points(
+        token_map, token_lon, token_lat, ural.GLOBAL_EXTENT,
+    )]
+
+    figure = ural._plot_event(
+        event=event,
+        times=np.asarray([np.datetime64("2020-09-25")]),
+        feature_maps=np.ones((1, 64, 32), dtype=np.float32),
+        z500_values=np.linspace(5000.0, 5800.0, 64 * 32).reshape(1, 64, 32),
+        z500_field="raw",
+        longitude=np.linspace(0.0, 360.0, 64, endpoint=False),
+        latitude=np.linspace(-87.1875, 87.1875, 32),
+        output_path=tmp_path / "global.png",
+        map_extent=ural.GLOBAL_EXTENT,
+        z500_cmap="RdBu_r",
+        feature_zero_points=zero_points,
+    )
+
+    feature_axis = figure.axes[0]
+    markers = [
+        item for item in feature_axis.collections
+        if item.get_gid() == "zero_activation"
+    ]
+    assert len(markers) == 1
+    assert len(markers[0].get_offsets()) == 3
+    feature_bar = figure.axes[-2]
+    assert feature_bar._colorbar.cmap.name == "Greys"
+    ural.plt.close(figure)
 
 
 def test_daily_times_include_start_and_end_at_00_utc():
@@ -223,7 +304,7 @@ def test_z500_anomaly_norm_is_zero_centered_and_symmetric():
     assert norm.vmax == 20.0
 
 
-def test_event_output_path_identifies_z500_anomaly(monkeypatch, tmp_path):
+def test_event_output_path_distinguishes_raw_and_anomaly(monkeypatch, tmp_path):
     monkeypatch.setattr(
         "evaluation.sae.plot_sae_ural_blocking_daily_max_feature.OUTPUT_DIR",
         tmp_path,
@@ -235,6 +316,9 @@ def test_event_output_path_identifies_z500_anomaly(monkeypatch, tmp_path):
     })
 
     assert _event_output_path(event).name == (
+        "event_01_20200524_20200528_daily_max_feature_z500.png"
+    )
+    assert _event_output_path(event, "anomaly").name == (
         "event_01_20200524_20200528_daily_max_feature_z500_anomaly.png"
     )
 
@@ -274,12 +358,16 @@ def test_map_argument_defaults_match_requested_ural_domain():
     assert args.z500_map_lat_min == 20.0
     assert args.z500_map_lat_max == 90.0
     assert args.z500_cmap == "RdBu_r"
+    assert args.z500_field == "raw"
     assert args.display_interpolation_factor == 2
     assert args.contour_levels == 24
     assert args.feature_selection_scope == "global"
     assert build_parser().parse_args([
         "--feature-selection-scope", "region",
     ]).feature_selection_scope == "region"
+    assert build_parser().parse_args([
+        "--z500-field", "anomaly",
+    ]).z500_field == "anomaly"
 
 
 def test_validate_map_extent_requires_increasing_bounds():
@@ -312,3 +400,126 @@ def test_prepare_display_fields_interpolates_ural_region():
     assert display.shape == (1, 5, 7)
     np.testing.assert_allclose(lon_plot[[0, -1]], [0.0, 60.0])
     np.testing.assert_allclose(lat_plot[[0, -1]], [20.0, 60.0])
+
+
+def test_forecast_lead_argument_defaults():
+    args = build_parser().parse_args([])
+
+    assert args.forecast_leads is True
+    assert args.max_lead_days == 7
+    assert args.step_hours == 6
+    assert args.lead_u850_cmap == "PuOr_r"
+    assert args.feature_contour_levels == 10
+    assert args.contour_levels == 24
+    assert not build_parser().parse_args(
+        ["--no-forecast-leads"],
+    ).forecast_leads
+
+
+def test_plot_event_feature_row_uses_its_own_levels(tmp_path):
+    event = pd.Series({
+        "event_id": 3,
+        "start_date": pd.Timestamp("2020-09-25"),
+        "end_date": pd.Timestamp("2020-09-25"),
+    })
+    rng = np.random.default_rng(seed=19921225)
+
+    figure = ural._plot_event(
+        event=event,
+        times=np.asarray([np.datetime64("2020-09-25")]),
+        feature_maps=rng.random((1, 64, 32)),
+        z500_values=np.linspace(5000.0, 5800.0, 64 * 32).reshape(1, 64, 32),
+        z500_field="raw",
+        longitude=np.linspace(0.0, 360.0, 64, endpoint=False),
+        latitude=np.linspace(-87.1875, 87.1875, 32),
+        output_path=tmp_path / "daily.png",
+        map_extent=(0.0, 140.0, 20.0, 90.0),
+        z500_cmap="RdBu_r",
+        contour_levels=24,
+        feature_contour_levels=10,
+    )
+
+    from matplotlib.contour import ContourSet
+
+    feature_fill, z500_fill = (
+        next(
+            item for item in figure.axes[index].collections
+            if isinstance(item, ContourSet) and item.filled
+        )
+        for index in (0, 1)
+    )
+    assert len(feature_fill.levels) == 10
+    assert len(z500_fill.levels) == 24
+    ural.plt.close(figure)
+
+
+def test_lead_valid_times_are_daily_00_utc_from_start():
+    actual = ural.lead_valid_times("2020-11-27T00", 3)
+
+    assert actual.astype("datetime64[D]").astype(str).tolist() == [
+        "2020-11-27", "2020-11-28", "2020-11-29", "2020-11-30",
+    ]
+    assert np.all(actual.astype("datetime64[h]").astype(np.int64) % 24 == 0)
+
+
+def test_lead_output_path_names_init_date_and_leads(monkeypatch, tmp_path):
+    monkeypatch.setattr(ural, "OUTPUT_DIR", tmp_path)
+    event = pd.Series({
+        "event_id": 6,
+        "start_date": pd.Timestamp("2020-11-27"),
+        "end_date": pd.Timestamp("2020-12-14"),
+    })
+
+    assert ural._lead_output_path(event, 7).name == (
+        "event_06_20201127_forecast_lead0-7d_max_feature_z500_u850.png"
+    )
+    assert ural._lead_output_path(event, 7, True).name.endswith(
+        "_z500_u850_global.png"
+    )
+
+
+def test_plot_forecast_leads_draws_z500_and_u850_rows(tmp_path):
+    from matplotlib.contour import ContourSet
+
+    rng = np.random.default_rng(seed=19921225)
+    shape = (2, 64, 32)
+    event = pd.Series({
+        "event_id": 6, "start_date": pd.Timestamp("2020-11-27"),
+    })
+    fields = {
+        "z500_forecast": 5500.0 + 100.0 * rng.normal(size=shape),
+        "z500_truth": 5520.0 + 100.0 * rng.normal(size=shape),
+        "u850_forecast": 8.0 * rng.normal(size=shape),
+        "u850_truth": 2.0 + 8.0 * rng.normal(size=shape),
+    }
+    empty = (np.asarray([]), np.asarray([]))
+    args = build_parser().parse_args([])
+
+    figure = ural._plot_forecast_leads(
+        event,
+        ural.lead_valid_times("2020-11-27", 1),
+        rng.random(shape),
+        [empty, empty],
+        fields,
+        np.linspace(0.0, 360.0, 64, endpoint=False),
+        np.linspace(-87.1875, 87.1875, 32),
+        (0.0, 140.0, 20.0, 90.0),
+        args,
+        tmp_path / "leads.png",
+    )
+
+    maps, bars = figure.axes[:10], figure.axes[10:]
+    assert [bar._colorbar.cmap.name for bar in bars] == [
+        args.feature_cmap, args.z500_cmap, "PuOr_r",
+    ]
+    assert bars[2]._colorbar.norm.vcenter == 0.0
+    assert bars[2]._colorbar.norm.vmin == -bars[2]._colorbar.norm.vmax
+    for axis in maps:
+        lines = [
+            item for item in axis.collections
+            if isinstance(item, ContourSet) and not item.filled
+        ]
+        assert not lines
+    assert maps[0].get_title() == "Lead 0 d (11-27)"
+    assert (tmp_path / "leads.png").exists()
+    ural.plt.close(figure)

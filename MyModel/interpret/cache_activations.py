@@ -34,9 +34,15 @@ and chooses one scalar so that
 and one cache-writing pass.  The default remains the centred mode so
 existing commands, caches and dictionaries keep their prior meaning.
 
-The strict sample_centered_unit_norm_online mode instead writes raw float32
-activations. Its SAE applies per-vector normalization online, so this cache
-is isolated from every normalized float16 cache.
+The strict sample_centered_unit_norm_online mode instead writes raw
+activations, as float32 or float16 per split (``cache_dtype``). Its SAE
+applies per-vector normalization online, so this cache is isolated from
+every normalized float16 cache.
+
+One run caches every split listed in ``splits`` (an explicit ``split``
+caches that one only), with the model loaded once. Existing caches are
+overwritten in place; a split's metadata is removed before its array is
+rewritten, so an interrupted split cannot be mistaken for a complete one.
 
 Validation and test caches skip the statistics passes and must reuse
 training metadata, so every split occupies the same activation space.
@@ -81,6 +87,10 @@ _NORMALISATION_MODES = (
     _SAMPLE_CENTERED_UNIT_NORM,
     _SAMPLE_CENTERED_UNIT_NORM_ONLINE,
 )
+_SPLITS = ("train", "val", "test")
+_RAW_CACHE_DTYPES = ("float32", "float16")
+# Largest finite float16 value; raw activations beyond it would become inf.
+_FLOAT16_MAX = 65504.0
 
 
 def _normalisation_mode(cfg: DictConfig) -> str:
@@ -94,6 +104,98 @@ def _normalisation_mode(cfg: DictConfig) -> str:
             f"{_NORMALISATION_MODES}, got {mode!r}."
         )
     return mode
+
+
+def _cache_dtype(cfg: DictConfig, split: str) -> str:
+    r'''
+    Return the storage dtype of one split's cache.
+
+    Normalised modes always store float16: their unit-scale vectors are
+    safe at that precision.  Strict online caches store raw activations,
+    as float32 by default or as configured per split, e.g.
+    ``{train: float16, val: float16, test: float32}``.
+
+    Parameters
+    ----------
+    cfg : DictConfig
+        Configuration optionally holding ``cache_dtype``, either one
+        dtype name or a mapping from split to dtype name.
+    split : str
+        Split being cached.
+
+    Returns
+    -------
+    str
+        ``"float32"`` or ``"float16"``.
+
+    Raises
+    ------
+    ValueError
+        If a dtype is requested that the mode cannot store.
+    '''
+    mode = _normalisation_mode(cfg)
+    requested = cfg.get("cache_dtype", None)
+    if isinstance(requested, (dict, DictConfig)):
+        requested = requested.get(split, None)
+    if mode != _SAMPLE_CENTERED_UNIT_NORM_ONLINE:
+        if requested not in (None, "float16"):
+            raise ValueError(
+                f"{mode} caches normalised vectors as float16; "
+                f"cache_dtype={requested!r} applies only to "
+                f"{_SAMPLE_CENTERED_UNIT_NORM_ONLINE}."
+            )
+        return "float16"
+    requested = "float32" if requested is None else str(requested)
+    if requested not in _RAW_CACHE_DTYPES:
+        raise ValueError(
+            f"cache_dtype for split={split} must be one of "
+            f"{_RAW_CACHE_DTYPES}, got {requested!r}."
+        )
+    return requested
+
+
+def _resolve_splits(cfg: DictConfig) -> list:
+    r'''
+    Return the splits one run caches, in a valid processing order.
+
+    An explicit ``split`` caches that split only; otherwise every entry
+    of ``splits`` is cached.  Modes with dataset statistics process the
+    training split first, because the others reuse its metadata.
+
+    Parameters
+    ----------
+    cfg : DictConfig
+        Configuration providing ``split`` and/or ``splits``.
+
+    Returns
+    -------
+    list
+        Split names.
+
+    Raises
+    ------
+    ValueError
+        If no split is given, or a split is unknown or repeated.
+    '''
+    if cfg.get("split", None) is not None:
+        splits = [str(cfg.split)]
+    else:
+        splits = [str(name) for name in (cfg.get("splits", None) or [])]
+    if not splits:
+        raise ValueError("Set split=<name> or splits=[train, val, test].")
+    unknown = [name for name in splits if name not in _SPLITS]
+    if unknown:
+        raise ValueError(
+            f"Unknown split(s) {unknown}; expected entries of {_SPLITS}."
+        )
+    if len(set(splits)) != len(splits):
+        raise ValueError(f"splits contains duplicates: {splits}.")
+    if _normalisation_mode(cfg) not in {
+        _SAMPLE_CENTERED_UNIT_NORM,
+        _SAMPLE_CENTERED_UNIT_NORM_ONLINE,
+    }:
+        splits.sort(key=lambda name: name != "train")
+    return splits
 
 
 def _validate_output_directory_mode(
@@ -181,6 +283,42 @@ def _build_loader(
     return loader
 
 
+def _test_store_path(data_module: object) -> str:
+    r'''
+    Locate the test store the datamodule configures.
+
+    Parameters
+    ----------
+    data_module : MyModelTrainDataModule
+        Datamodule instantiated from the run's data configuration.
+
+    Returns
+    -------
+    str
+        Existing path of the test store.
+
+    Raises
+    ------
+    ValueError
+        If no test path is configured.
+    FileNotFoundError
+        If the configured test store does not exist.
+    '''
+    path = getattr(data_module, "test_path", None)
+    if not path:
+        # Falls back to <data_path>/test.zarr, the convention the
+        # datamodule uses for any split without an explicit path.
+        path = data_module._resolve_split_path("test")
+    if not path:
+        raise ValueError(
+            "No test split is configured; set data.test_path in the "
+            "data config to cache the test period."
+        )
+    if not Path(str(path)).exists():
+        raise FileNotFoundError(f"Test store not found: {path}")
+    return str(path)
+
+
 def _build_test_dataset(data_module: object) -> object:
     r'''
     Build the test dataset the datamodule configures but never creates.
@@ -211,21 +349,10 @@ def _build_test_dataset(data_module: object) -> object:
     FileNotFoundError
         If the configured test store does not exist.
     '''
-    path = getattr(data_module, "test_path", None)
-    if not path:
-        # Falls back to <data_path>/test.zarr, the convention the
-        # datamodule uses for any split without an explicit path.
-        path = data_module._resolve_split_path("test")
-    if not path:
-        raise ValueError(
-            "No test split is configured; set data.test_path in the "
-            "data config to cache the test period."
-        )
-    if not Path(str(path)).exists():
-        raise FileNotFoundError(f"Test store not found: {path}")
+    path = _test_store_path(data_module)
     main_logger.info("Test split from %s", path)
     return data_module.dataset_class(
-        str(path),
+        path,
         state_variables=data_module.state_variables,
         forcing_variables=data_module.forcing_variables,
         auxiliary_path=data_module.auxiliary_path,
@@ -769,9 +896,14 @@ def _cache_activations(
         mean: object,
         scale: float,
         out_path: str,
+        stats: dict = None,
 ) -> tuple:
     r'''
     Write normalised activations and their timestamps to disk.
+
+    Strict online caches hold raw activations in the split's
+    ``cache_dtype``; a float16 split refuses any value float16 cannot
+    represent rather than storing infinities.
 
     Parameters
     ----------
@@ -791,12 +923,21 @@ def _cache_activations(
         Normalisation scale for the probed layer.
     out_path : str
         Destination ``.npy`` path for the activation cache.
+    stats : dict, optional
+        Filled with ``max_abs``, the largest absolute raw activation
+        written, for strict online caches.
 
     Returns
     -------
     tuple
         Number of cached snapshots and the array of cached
         timestamps.
+
+    Raises
+    ------
+    ValueError
+        If a strict cache meets non-finite activations, or a float16
+        strict cache meets values beyond the float16 range.
     '''
     import numpy as np
 
@@ -815,7 +956,10 @@ def _cache_activations(
     mode = _normalisation_mode(cfg)
     sample_mode = mode == _SAMPLE_CENTERED_UNIT_NORM
     online_mode = mode == _SAMPLE_CENTERED_UNIT_NORM_ONLINE
-    cache_dtype = np.float32 if online_mode else np.float16
+    cache_dtype = np.dtype(
+        _cache_dtype(cfg, str(cfg.get("split", None) or "train"))
+    )
+    max_abs = 0.0
     times = np.zeros(n_target, dtype=np.float64)
     cursor = 0
     n_logged = 0
@@ -865,9 +1009,21 @@ def _cache_activations(
                 sample_norm[:size].cpu().numpy()
             )
         if online_mode:
-            cache[cursor:cursor + size] = (
-                stored[:size].float().cpu().numpy()
-            )
+            values = stored[:size].float().cpu().numpy()
+            if not np.all(np.isfinite(values)):
+                raise ValueError(
+                    f"Snapshots {cursor}-{cursor + size - 1} contain "
+                    "non-finite activations."
+                )
+            peak = float(np.abs(values).max())
+            if cache_dtype == np.float16 and peak > _FLOAT16_MAX:
+                raise ValueError(
+                    f"Snapshots {cursor}-{cursor + size - 1} reach "
+                    f"|activation|={peak:.6g}, beyond float16's "
+                    f"{_FLOAT16_MAX:g}; cache this split as float32."
+                )
+            max_abs = max(max_abs, peak)
+            cache[cursor:cursor + size] = values.astype(cache_dtype)
         else:
             cache[cursor:cursor + size] = (
                 stored[:size].half().cpu().numpy()
@@ -891,8 +1047,105 @@ def _cache_activations(
     if sample_mode:
         sample_mean_cache.flush()
         sample_norm_cache.flush()
-    main_logger.info("Wrote %s", out_path)
+    if stats is not None:
+        stats["max_abs"] = max_abs
+    main_logger.info("Wrote %s as %s", out_path, cache_dtype.name)
     return cursor, times[:cursor]
+
+
+def _cache_split(
+        cfg: DictConfig,
+        split: str,
+        data_module: object,
+        module: object,
+        recorder: object,
+        device: object,
+        out_dir: Path,
+) -> int:
+    r'''
+    Cache one split in place and write its metadata.
+
+    The split's metadata is deleted before its array is rewritten and
+    written again only once the array is complete, so an interrupted
+    run leaves a split without metadata, which training refuses.
+
+    Parameters
+    ----------
+    cfg : DictConfig
+        Resolved configuration; its ``split`` is set to ``split``.
+    split : str
+        Split to cache.
+    data_module : object
+        Datamodule prepared with ``setup("fit")``.
+    module : torch.nn.Module
+        Frozen forecast module.
+    recorder : ActivationRecorder
+        Recorder attached to the probed block.
+    device : torch.device
+        Device on which the forward passes run.
+    out_dir : pathlib.Path
+        Directory holding the caches.
+
+    Returns
+    -------
+    int
+        Number of cached snapshots.
+    '''
+    import numpy as np
+    from omegaconf import open_dict
+
+    from MyModel.interpret import token_coordinates
+
+    with open_dict(cfg):
+        cfg.split = split
+    mode = _normalisation_mode(cfg)
+    loader = _build_loader(cfg, data_module, split)
+    mean, scale = _resolve_stats(
+        cfg, module, loader, recorder, device, out_dir
+    )
+
+    out_path = out_dir / f"{split}.npy"
+    meta_path = out_dir / f"{split}_meta.npz"
+    if meta_path.exists():
+        main_logger.warning("Overwriting the %s cache in %s", split, out_dir)
+        meta_path.unlink()
+    stats = {}
+    n_cached, times = _cache_activations(
+        cfg, module, loader, recorder, device, mean, scale,
+        str(out_path), stats=stats,
+    )
+
+    online = mode == _SAMPLE_CENTERED_UNIT_NORM_ONLINE
+    extra = {}
+    if mode == _SAMPLE_CENTERED_UNIT_NORM:
+        extra = {
+            "sample_mean_path": f"{split}_sample_mean.npy",
+            "sample_norm_path": f"{split}_sample_norm.npy",
+        }
+    if online:
+        extra = {"cache_max_abs": np.float64(stats["max_abs"])}
+    token_lon, token_lat = token_coordinates(degrees=True)
+    np.savez(
+        meta_path,
+        mean=mean.cpu().numpy(),
+        scale=np.float64(scale),
+        layer_index=np.int64(cfg.layer_index),
+        n_snapshots=np.int64(n_cached),
+        token_lon=token_lon,
+        token_lat=token_lat,
+        times=times,
+        split=split,
+        ckpt_path=str(cfg.get("ckpt_path", "")),
+        load_ema=bool(cfg.get("load_ema", False)),
+        normalisation_mode=np.asarray(mode),
+        cache_values=np.asarray("raw" if online else "normalised"),
+        cache_dtype=np.asarray(_cache_dtype(cfg, split)),
+        **extra,
+    )
+    main_logger.info(
+        "Cached %d %s snapshots and wrote metadata", n_cached, split,
+    )
+    return n_cached
 
 
 def cache_task(cfg: DictConfig) -> None:
@@ -907,7 +1160,6 @@ def cache_task(cfg: DictConfig) -> None:
     # Imports live inside the task so that Hydra's --help and config
     # composition stay fast on shared clusters.
     import lightning.pytorch as pl
-    import numpy as np
     import torch
     from hydra.utils import instantiate
 
@@ -917,7 +1169,6 @@ def cache_task(cfg: DictConfig) -> None:
     from MyModel.interpret import (
         ActivationRecorder,
         resolve_transformer_blocks,
-        token_coordinates,
     )
 
     # Pull data / pipelines / network / inference_module straight from
@@ -941,7 +1192,12 @@ def cache_task(cfg: DictConfig) -> None:
     main_logger.info(f"Instantiating datamodule <{cfg.data._target_}>")
     data_module = instantiate(cfg.data)
     data_module.setup("fit")
-    loader = _build_loader(cfg, data_module, cfg.split)
+    splits = _resolve_splits(cfg)
+    # Fail before the model loads, not after hours of earlier splits.
+    if "test" in splits:
+        _test_store_path(data_module)
+    for split in splits:
+        _cache_dtype(cfg, split)
 
     module = _load_module(cfg).to(device)
     recorder = ActivationRecorder(
@@ -963,49 +1219,17 @@ def cache_task(cfg: DictConfig) -> None:
     _validate_output_directory_mode(
         out_dir, _normalisation_mode(cfg),
     )
+    if sorted(out_dir.glob("dict_*")):
+        main_logger.warning(
+            "%s holds trained dictionaries; caches they were trained on "
+            "will be replaced.", out_dir,
+        )
 
-    mean, scale = _resolve_stats(
-        cfg, module, loader, recorder, device, out_dir
-    )
-
-    out_path = out_dir / f"{cfg.split}.npy"
-    n_cached, times = _cache_activations(
-        cfg, module, loader, recorder, device, mean, scale,
-        str(out_path),
-    )
-
-    token_lon, token_lat = token_coordinates(degrees=True)
-    np.savez(
-        out_dir / f"{cfg.split}_meta.npz",
-        mean=mean.cpu().numpy(),
-        scale=np.float64(scale),
-        layer_index=np.int64(cfg.layer_index),
-        n_snapshots=np.int64(n_cached),
-        token_lon=token_lon,
-        token_lat=token_lat,
-        times=times,
-        split=str(cfg.split),
-        ckpt_path=str(cfg.get("ckpt_path", "")),
-        load_ema=bool(cfg.get("load_ema", False)),
-        normalisation_mode=np.asarray(_normalisation_mode(cfg)),
-        cache_values=np.asarray(
-            "raw"
-            if _normalisation_mode(cfg) == _SAMPLE_CENTERED_UNIT_NORM_ONLINE
-            else "normalised"
-        ),
-        cache_dtype=np.asarray(
-            "float32"
-            if _normalisation_mode(cfg) == _SAMPLE_CENTERED_UNIT_NORM_ONLINE
-            else "float16"
-        ),
-        **({
-            "sample_mean_path": f"{cfg.split}_sample_mean.npy",
-            "sample_norm_path": f"{cfg.split}_sample_norm.npy",
-        } if _normalisation_mode(cfg) == _SAMPLE_CENTERED_UNIT_NORM else {}),
-    )
-    main_logger.info(
-        "Cached %d snapshots and wrote metadata", n_cached
-    )
+    main_logger.info("Caching splits %s into %s", splits, out_dir)
+    for split in splits:
+        _cache_split(
+            cfg, split, data_module, module, recorder, device, out_dir,
+        )
 
 
 @hydra.main(

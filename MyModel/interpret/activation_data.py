@@ -426,7 +426,9 @@ class SnapshotActivationBatchStream(IterableDataset):
     r'''Yield batches that never cross snapshot boundaries.
 
     Snapshots are shuffled first, then token vectors are shuffled within
-    each snapshot. The raw float32 cache remains memory mapped.
+    each snapshot. The raw cache, float32 or float16, is memory mapped
+    unless ``in_memory`` reads it into RAM once; forked loader workers
+    then share that copy instead of each re-reading network storage.
     '''
 
     def __init__(
@@ -435,11 +437,12 @@ class SnapshotActivationBatchStream(IterableDataset):
             batch_size: int,
             shuffle: bool = True,
             seed: int = 0,
+            in_memory: bool = False,
     ) -> None:
         super().__init__()
         if int(batch_size) <= 0:
             raise ValueError("batch_size must be positive.")
-        array = np.load(cache_path, mmap_mode="r")
+        array = np.load(cache_path, mmap_mode=None if in_memory else "r")
         if array.ndim != 3:
             raise ValueError(
                 "Expected a cache shaped (snapshot, token, feature), "
@@ -449,6 +452,8 @@ class SnapshotActivationBatchStream(IterableDataset):
         self.batch_size = int(batch_size)
         self.shuffle = bool(shuffle)
         self.seed = int(seed)
+        self.in_memory = bool(in_memory)
+        self._array = array if self.in_memory else None
         self.n_snapshots, self.n_tokens, self.n_features = map(
             int, array.shape
         )
@@ -463,7 +468,11 @@ class SnapshotActivationBatchStream(IterableDataset):
         ].copy()
         if self.shuffle:
             rng.shuffle(snapshots)
-        array = np.load(self.cache_path, mmap_mode="r")
+        array = (
+            self._array
+            if self._array is not None
+            else np.load(self.cache_path, mmap_mode="r")
+        )
         for snapshot in snapshots:
             tokens = np.arange(self.n_tokens)
             if self.shuffle:

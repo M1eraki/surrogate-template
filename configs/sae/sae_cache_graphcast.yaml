@@ -6,4 +6,4 @@ defaults:
 
 normalisation_mode: sample_centered_unit_norm
 out_dir: data/sae/layer${layer_index}_graphcast
-exp_name: "cache_l${layer_index}_${split}_graphcast_${now:%Y-%m-%d}_${now:%H-%M-%S}"
+exp_name: "cache_l${layer_index}_graphcast_${now:%Y-%m-%d}_${now:%H-%M-%S}"

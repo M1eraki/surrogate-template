@@ -426,7 +426,10 @@ class TopKSAE(torch.nn.Module):
             else in_tensor
         )
         centred = encoder_input - self.b_dec
-        pre_acts = centred @ self.w_enc.T
+        # Under bf16 autocast the matmul output carries ~3 significant
+        # digits; selecting TopK on it would reorder near-tied latents,
+        # so the selection always runs in float32.
+        pre_acts = (centred @ self.w_enc.T).float()
         if self.b_enc is not None:
             pre_acts = pre_acts + self.b_enc
         if self.normalisation_mode == _ONLINE_SAMPLE_MODE:

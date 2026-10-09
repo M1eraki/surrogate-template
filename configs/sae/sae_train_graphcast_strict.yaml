@@ -6,11 +6,17 @@ defaults:
 
 normalisation_mode: sample_centered_unit_norm_online
 cache_dir: data/sae/layer${layer_index}_graphcast_strict
+# Set true to read the (float16) training cache into RAM once instead
+# of memory mapping it; needs about 60 GiB free for 1979-2018.
 in_memory: false
 batch_size: 128
 total_steps: 50000
 warmup_steps: 5000
 exp_name: "sae_l${layer_index}_m${sae.n_dict}_k${sae.k}_graphcast_strict"
+
+# Forward and loss in bfloat16 with float32 parameters and Adam state;
+# TopK selection, validation and best-checkpoint selection stay float32.
+precision: bf16-mixed
 
 sae:
   encoder_bias: false

@@ -2,10 +2,11 @@
 #
 # Stage 1 of the SAE workflow: cache residual-stream activations.
 #
-# Both splits are cached in one tmux session, sequentially, because
-# stage 2 needs the validation cache to detect dictionary overfitting.
-# Override with SPLITS="train" to cache only one, or pass split=... as
-# an argument to take full manual control.
+# One Python process caches every split, loading the model once. The
+# splits come from the config's `splits` (train and val by default;
+# train, val and test for sae/sae_cache_graphcast_strict). Override
+# them with SPLITS="train val test", or pass split=... to cache one
+# split only. Existing caches in out_dir are overwritten in place.
 #
 # Pass training_run_dir and the run's own saved hydra/config.yaml
 # supplies data, pipelines, network and ckpt_path. Prefer this over
@@ -14,7 +15,7 @@
 # architecture.
 #
 # Usage:
-#   CONFIG_NAME=sae/sae_cache_graphcast \
+#   CONFIG_NAME=sae/sae_cache_graphcast_strict \
 #       scripts/run_cache_activations_tmux.sh \
 #       training_run_dir=data/models/det_train_001
 #
@@ -41,7 +42,8 @@ LOG_ROOT="${LOG_ROOT:-${REPO_DIR}/logs/${SESSION_NAME}}"
 OMP_THREADS="${OMP_NUM_THREADS:-1}"
 PYTHON_BIN="${PYTHON_BIN:-python}"
 LAYER_INDEX="${LAYER_INDEX:-7}"
-SPLITS="${SPLITS:-train val}"
+# Empty means the config's own `splits`.
+SPLITS="${SPLITS:-}"
 TIMESTAMP="$(date +%Y%m%d_%H%M%S)"
 RUN_NAME="${RUN_NAME:-${SESSION_NAME}_${TIMESTAMP}}"
 LOG_FILE="${LOG_ROOT}/${RUN_NAME}.log"
@@ -79,7 +81,7 @@ if tmux has-session -t "${SESSION_NAME}" 2>/dev/null; then
 fi
 
 for arg in "$@"; do
-    if [[ "${arg}" == split=* ]]; then
+    if [[ "${arg}" == split=* || "${arg}" == splits=* ]]; then
         HAS_SPLIT_OVERRIDE=1
     fi
     if [[ "${arg}" == layer_index=* ]]; then
@@ -94,12 +96,18 @@ if [[ "${HAS_LAYER_OVERRIDE}" -eq 0 ]]; then
     CMD_STRING+=" layer_index=${LAYER_INDEX}"
 fi
 
-# An explicit split= argument means the caller drives the splits, so
-# the loop collapses to that single run.
-SPLITS_DISPLAY="${SPLITS}"
+# Explicit split=/splits= arguments win; otherwise SPLITS, if set,
+# becomes one splits=[...] override; otherwise the config decides.
 if [[ "${HAS_SPLIT_OVERRIDE}" -eq 1 ]]; then
-    SPLITS="__from_args__"
-    SPLITS_DISPLAY="(taken from split= argument)"
+    SPLITS_DISPLAY="(taken from split=/splits= arguments)"
+elif [[ -n "${SPLITS}" ]]; then
+    read -r -a SPLIT_LIST <<< "${SPLITS}"
+    JOINED="$(IFS=,; echo "${SPLIT_LIST[*]}")"
+    # Quoted so the brackets never act as a shell glob.
+    CMD_STRING+=" 'splits=[${JOINED}]'"
+    SPLITS_DISPLAY="${SPLITS}"
+else
+    SPLITS_DISPLAY="(from the config's splits)"
 fi
 
 CUDA_LINE=""
@@ -115,13 +123,7 @@ printf '%s\n' "export PYTHONUNBUFFERED=1" >> "${CMD_FILE}"
 if [[ -n "${CUDA_LINE}" ]]; then
     printf '%s\n' "${CUDA_LINE}" >> "${CMD_FILE}"
 fi
-if [[ "${SPLITS}" == "__from_args__" ]]; then
-    printf '%s\n' "${CMD_STRING}" >> "${CMD_FILE}"
-else
-    for split in ${SPLITS}; do
-        printf '%s\n' "${CMD_STRING} split=${split}" >> "${CMD_FILE}"
-    done
-fi
+printf '%s\n' "${CMD_STRING}" >> "${CMD_FILE}"
 
 cat > "${LAUNCHER_FILE}" <<EOF
 #!/usr/bin/env bash
@@ -140,25 +142,7 @@ echo "[\$(date '+%Y-%m-%d %H:%M:%S')] Session: ${SESSION_NAME}" | tee -a "${LOG_
 echo "[\$(date '+%Y-%m-%d %H:%M:%S')] Log: ${LOG_FILE}" | tee -a "${LOG_FILE}"
 echo "[\$(date '+%Y-%m-%d %H:%M:%S')] Splits: ${SPLITS_DISPLAY}" | tee -a "${LOG_FILE}"
 echo "[\$(date '+%Y-%m-%d %H:%M:%S')] Command: ${CMD_STRING}" | tee -a "${LOG_FILE}"
-EOF
-
-if [[ "${SPLITS}" == "__from_args__" ]]; then
-    cat >> "${LAUNCHER_FILE}" <<EOF
 ${CMD_STRING} 2>&1 | tee -a "${LOG_FILE}"
-EOF
-else
-    # pipefail plus set -e stop the run if a split fails, so a broken
-    # train cache never silently leaves a stale val cache behind.
-    cat >> "${LAUNCHER_FILE}" <<EOF
-for split in ${SPLITS}; do
-    echo "[\$(date '+%Y-%m-%d %H:%M:%S')] === split=\${split} ===" \\
-        | tee -a "${LOG_FILE}"
-    ${CMD_STRING} split="\${split}" 2>&1 | tee -a "${LOG_FILE}"
-done
-EOF
-fi
-
-cat >> "${LAUNCHER_FILE}" <<EOF
 echo "[\$(date '+%Y-%m-%d %H:%M:%S')] Caching finished" \\
     | tee -a "${LOG_FILE}"
 EOF

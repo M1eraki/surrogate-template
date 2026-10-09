@@ -1,9 +1,20 @@
 # @package _global_
-# Strict GraphCast cache: raw float32 activations, normalised online by SAE.
+# Strict GraphCast cache: raw activations, normalised online by SAE.
 defaults:
   - sae_cache
   - _self_
 
 normalisation_mode: sample_centered_unit_norm_online
 out_dir: data/sae/layer${layer_index}_graphcast_strict
-exp_name: "cache_l${layer_index}_${split}_graphcast_strict_${now:%Y-%m-%d}_${now:%H-%M-%S}"
+exp_name: "cache_l${layer_index}_graphcast_strict_${now:%Y-%m-%d}_${now:%H-%M-%S}"
+
+# One run writes all three splits, overwriting existing caches in place.
+splits: [train, val, test]
+
+# Raw activations per split. float16 halves what training reads; the
+# test split stays float32 so test-set evaluation sees exact inputs.
+# Training and evaluation compute in float32 or bf16-mixed regardless.
+cache_dtype:
+  train: float16
+  val: float16
+  test: float32

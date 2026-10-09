@@ -22,13 +22,15 @@ defaults:
 # Scan 3 / 7 / 11 with a small dictionary before committing.
 layer_index: 7
 
-# Which split to cache: train, val or test. Run once per split. The
-# val cache is what detects dictionary overfitting during stage 2; the
-# test cache exists to draw the learnt features on data the dictionary
-# never saw, and it adopts the training split's normalisation like any
-# other non-train cache. The datamodule builds no test dataset of its
-# own, so this split is constructed from data.test_path.
-split: train
+# Which splits to cache, all in one run with the model loaded once.
+# The val cache is what detects dictionary overfitting during stage 2;
+# the test cache exists to draw the learnt features on data the
+# dictionary never saw, and it adopts the training split's
+# normalisation like any other non-train cache. The datamodule builds
+# no test dataset of its own, so that split is constructed from
+# data.test_path. Setting split=<name> caches that one split only.
+split: null
+splits: [train, val]
 
 out_dir: data/sae/layer${layer_index}
 

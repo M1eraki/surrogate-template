@@ -11,7 +11,10 @@ dict_dir: ${cache_dir}/dict_m4096_k32
 
 cache_path: ${cache_dir}/train.npy
 meta_path: ${cache_dir}/train_meta.npz
-sae_path: ${dict_dir}/sae.pt
+# The dictionary with the lowest validation reconstruction loss. Set
+# sae_checkpoint=sae.pt to use the final training step instead.
+sae_checkpoint: sae_best.pt
+sae_path: ${dict_dir}/${sae_checkpoint}
 out_dir: ${dict_dir}/spectrum
 
 snapshots_per_batch: 16

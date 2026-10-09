@@ -54,6 +54,55 @@ def _make_input(n_tokens: int = 5) -> torch.Tensor:
     return torch.randn(2, n_tokens, 4, generator=generator)
 
 
+def _build_online_sae(n_dict: int = 8, k: int = 2) -> TopKSAE:
+    r'''Return a small strict GraphCast-mode autoencoder of width 4.'''
+    sae = TopKSAE(
+        n_input=4, n_dict=n_dict, k=k, k_aux=2,
+        encoder_bias=False, unit_norm_decoder=True,
+        normalisation_mode="sample_centered_unit_norm_online",
+    )
+    initialise_sae(
+        sae, generator=torch.Generator().manual_seed(19921225)
+    )
+    # Unnormalised rows check that the hook uses the decode() atoms.
+    with torch.no_grad():
+        sae.w_dec.mul_(torch.linspace(0.5, 2.0, n_dict)[:, None])
+        sae.b_dec.copy_(torch.tensor([0.1, -0.2, 0.05, 0.0]))
+    sae.eval()
+    sae.requires_grad_(False)
+    return sae
+
+
+def _partially_active_feature(
+        sae: TopKSAE,
+        encoder_input: torch.Tensor,
+) -> int:
+    r'''Return a feature active on some, but not all, tokens.'''
+    acts, _ = sae.encode(encoder_input)
+    counts = (acts > 0).sum(dim=0)
+    candidates = torch.nonzero(
+        (counts > 0) & (counts < acts.shape[0])
+    ).flatten()
+    assert candidates.numel() > 0
+    return int(candidates[0])
+
+
+def _paper_modification(
+        sae: TopKSAE,
+        hidden: torch.Tensor,
+        feature: int,
+        gamma: float,
+) -> torch.Tensor:
+    r'''Apply MacMillan and Ouellette (2025), Eqs. 6-9, to raw tokens.'''
+    flat = hidden.reshape(-1, hidden.shape[-1])
+    acts, _ = sae.encode(flat)
+    scaled = acts.clone()
+    scaled[:, feature] = scaled[:, feature] * (1.0 + gamma)
+    restored = sae.denormalise(sae.decode(acts), reference=flat)
+    modified = sae.denormalise(sae.decode(scaled), reference=flat)
+    return (modified + (flat - restored)).reshape(hidden.shape)
+
+
 def _run_blocks(
         network: torch.nn.Module,
         in_tensor: torch.Tensor,
@@ -184,6 +233,41 @@ class TestSubstitutionFunctional:
         )
         assert np.isfinite(stats["explained_variance"]).all()
         assert (stats["mean_signal_energy"] > 0).all()
+
+    def test_modify_mode_zero_gamma_is_bitwise_identity(self) -> None:
+        r'''Modify mode with gamma 0 reproduces the forward bit for bit.'''
+        network = _build_network()
+        inputs = _make_input()
+        expected = _run_blocks(network, inputs)
+
+        with SAESubstitution(
+            network, _build_online_sae(), torch.zeros(4), 1.0, 1,
+            mode="modify", feature_index=3, gamma=0.0,
+        ):
+            actual = _run_blocks(network, inputs)
+
+        assert torch.equal(actual, expected)
+
+    def test_modify_mode_matches_paper_formula(self) -> None:
+        r'''Later blocks receive D(s*alpha) + (h - D(alpha)).'''
+        network = _build_network()
+        sae = _build_online_sae()
+        inputs = _make_input()
+        hidden = network.blocks[1](network.blocks[0](inputs))
+        feature = _partially_active_feature(sae, hidden.reshape(-1, 4))
+        modified = _paper_modification(sae, hidden, feature, 0.5)
+        expected = network.blocks[2](modified)
+
+        with SAESubstitution(
+            network, sae, torch.zeros(4), 1.0, 1,
+            mode="modify", feature_index=feature, gamma=0.5,
+        ):
+            actual = _run_blocks(network, inputs)
+
+        torch.testing.assert_close(
+            actual, expected, atol=1e-5, rtol=1e-5,
+        )
+        assert not torch.allclose(actual, _run_blocks(network, inputs))
 
     def test_hook_removed_after_exit(self) -> None:
         r'''Leaving the context restores the original network.'''
@@ -338,6 +422,84 @@ class TestSubstitutionUnittest:
         torch.testing.assert_close(draw_a, draw_b)
         assert not torch.allclose(draw_a, draw_c)
 
+    def test_modify_legacy_mode_matches_paper_formula(self) -> None:
+        r'''Centred-scale dictionaries follow Eqs. 6-9 as well.'''
+        sae = _build_sae()
+        mean = torch.tensor([0.1, -0.2, 0.3, 0.0])
+        scale = 1.7
+        hidden = _make_input()
+        flat = hidden.reshape(-1, 4)
+        normalised = (flat - mean) * scale
+        feature = _partially_active_feature(sae, normalised)
+        acts, _ = sae.encode(normalised)
+        scaled = acts.clone()
+        scaled[:, feature] = scaled[:, feature] * 0.9
+        recon_delta = sae.decode(scaled) - sae.decode(acts)
+        expected = (flat + recon_delta / scale).reshape(hidden.shape)
+        substitution = SAESubstitution(
+            _build_network(), sae, mean, scale, 0,
+            mode="modify", feature_index=feature, gamma=-0.1,
+        )
+
+        actual = substitution.modify(hidden)
+
+        torch.testing.assert_close(
+            actual, expected, atol=1e-5, rtol=1e-5,
+        )
+
+    def test_modify_leaves_inactive_tokens_unchanged(self) -> None:
+        r'''Tokens on which the feature is silent pass through exactly.'''
+        sae = _build_online_sae()
+        hidden = _make_input()
+        flat = hidden.reshape(-1, 4)
+        feature = _partially_active_feature(sae, flat)
+        acts, _ = sae.encode(flat)
+        silent = (acts[:, feature] == 0).reshape(hidden.shape[:-1])
+        substitution = SAESubstitution(
+            _build_network(), sae, torch.zeros(4), 1.0, 0,
+            mode="modify", feature_index=feature, gamma=0.5,
+        )
+
+        actual = substitution.modify(hidden)
+
+        assert torch.equal(actual[silent], hidden[silent])
+        assert not torch.equal(actual[~silent], hidden[~silent])
+
+    def test_modify_counts_active_tokens_per_step(self) -> None:
+        r'''Step statistics count the tokens the modification touched.'''
+        network = _build_network()
+        sae = _build_online_sae()
+        inputs = _make_input()
+        hidden = network.blocks[0](inputs)
+        feature = _partially_active_feature(sae, hidden.reshape(-1, 4))
+        acts, _ = sae.encode(hidden.reshape(-1, 4))
+        n_active = int((acts[:, feature] > 0).sum())
+        substitution = SAESubstitution(
+            network, sae, torch.zeros(4), 1.0, 0,
+            mode="modify", feature_index=feature, gamma=0.1,
+            steps_per_forecast=2,
+        )
+
+        with substitution:
+            _run_blocks(network, inputs)
+        stats = substitution.step_statistics()
+
+        np.testing.assert_array_equal(
+            stats["n_modified_tokens"], np.array([n_active, 0])
+        )
+        assert np.isfinite(stats["explained_variance"][0])
+
+    def test_modify_preserves_dtype(self) -> None:
+        r'''The modified activations keep the input dtype.'''
+        substitution = SAESubstitution(
+            _build_network(), _build_online_sae(), torch.zeros(4), 1.0,
+            0, mode="modify", feature_index=0, gamma=0.5,
+        )
+
+        out = substitution.modify(_make_input().to(torch.float64))
+
+        assert out.dtype == torch.float64
+
     def test_reconstruct_preserves_dtype(self) -> None:
         r'''The reconstruction is cast back to the input dtype.'''
         substitution = SAESubstitution(
@@ -394,6 +556,30 @@ class TestSubstitutionErrors:
             SAESubstitution(
                 _build_network(), _build_sae(), torch.zeros(4), 1.0,
                 steps_per_forecast=0,
+            )
+
+    def test_modify_without_feature_raises(self) -> None:
+        r'''Modify mode without a feature index raises ValueError.'''
+        with pytest.raises(ValueError, match="feature_index"):
+            SAESubstitution(
+                _build_network(), _build_sae(), torch.zeros(4), 1.0,
+                0, mode="modify",
+            )
+
+    def test_modify_feature_out_of_range_raises(self) -> None:
+        r'''A feature index past the dictionary raises ValueError.'''
+        with pytest.raises(ValueError, match="feature_index"):
+            SAESubstitution(
+                _build_network(), _build_sae(n_dict=8), torch.zeros(4),
+                1.0, 0, mode="modify", feature_index=8,
+            )
+
+    def test_modify_non_finite_gamma_raises(self) -> None:
+        r'''A non-finite gamma raises ValueError.'''
+        with pytest.raises(ValueError, match="gamma"):
+            SAESubstitution(
+                _build_network(), _build_sae(), torch.zeros(4), 1.0,
+                0, mode="modify", feature_index=0, gamma=float("nan"),
             )
 
     def test_width_mismatch_at_call_raises(self) -> None:
@@ -471,6 +657,43 @@ class TestSubstitutionEdgeCases:
         assert np.isfinite(stats["explained_variance"][0])
         assert np.isnan(stats["explained_variance"][1:]).all()
         assert np.isnan(stats["mean_signal_energy"][1:]).all()
+
+    def test_modify_negative_one_gamma_removes_feature(self) -> None:
+        r'''Gamma -1 removes the feature's decoder contribution.'''
+        sae = _build_online_sae()
+        hidden = _make_input()
+        flat = hidden.reshape(-1, 4)
+        feature = _partially_active_feature(sae, flat)
+        substitution = SAESubstitution(
+            _build_network(), sae, torch.zeros(4), 1.0, 0,
+            mode="modify", feature_index=feature, gamma=-1.0,
+        )
+
+        actual = substitution.modify(hidden)
+
+        torch.testing.assert_close(
+            actual,
+            _paper_modification(sae, hidden, feature, -1.0),
+            atol=1e-5, rtol=1e-5,
+        )
+
+    def test_step_statistics_report_zero_modified_outside_modify(
+            self,
+    ) -> None:
+        r'''Other modes report no modified tokens.'''
+        network = _build_network()
+        substitution = SAESubstitution(
+            network, _build_sae(), torch.zeros(4), 1.0, 0,
+            steps_per_forecast=1,
+        )
+
+        with substitution:
+            _run_blocks(network, _make_input())
+        stats = substitution.step_statistics()
+
+        np.testing.assert_array_equal(
+            stats["n_modified_tokens"], np.array([0])
+        )
 
     def test_exit_without_enter_is_noop(self) -> None:
         r'''Exiting without entering leaves no handle behind.'''

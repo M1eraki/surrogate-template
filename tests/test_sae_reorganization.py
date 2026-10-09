@@ -62,9 +62,11 @@ def test_nested_sae_config_interpolations_match_original_contract() -> None:
 
     assert train_cfg.cache_path == "data/sae/layer7/train.npy"
     assert train_cfg.out_dir == "data/sae/layer7/dict_m4096_k32"
-    assert spectrum_cfg.sae_path.endswith("dict_m4096_k32/sae.pt")
+    assert spectrum_cfg.sae_path.endswith("dict_m4096_k32/sae_best.pt")
     assert spatial_cfg.atlas_path.endswith("dict_m4096_k32/atlas/atlas.npz")
-    assert forecast_cfg.sae.sae_path.endswith("dict_m4096_k32/sae.pt")
+    assert forecast_cfg.sae.sae_path.endswith(
+        "dict_m4096_k32/sae_best.pt"
+    )
 
 
 def test_sae_training_modules_live_only_in_interpret_package() -> None:

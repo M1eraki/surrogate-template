@@ -45,6 +45,19 @@ Five modes separate five questions:
 * ``zero`` feeds an all-zero residual stream to the next block -- the
   full-layer ablation used to put SAE forecast displacement on a
   meaningful intervention scale.
+* ``modify`` scales one feature by ``1 + gamma`` and keeps the
+  reconstruction error -- the feature intervention of MacMillan and
+  Ouellette (2025, Sec. 3.1, Eqs. 6-9):
+
+  .. math::
+
+      h_{\mathrm{mod}} = D(\tilde\alpha) + \big(h - D(\alpha)\big),
+      \qquad \tilde\alpha_f = (1 + \gamma)\,\alpha_f.
+
+  Because the decoder and the inverse normalisation are affine, this
+  reduces to ``h + gamma * alpha_f * d_f`` mapped to raw scale, so
+  ``gamma = 0`` reproduces the original forward bit for bit and
+  tokens on which the feature is silent are never touched.
 
 The in-situ reconstruction error is recorded in total and, when the
 number of forward calls per forecast is given, per autoregressive
@@ -55,6 +68,7 @@ substitution feeds back into itself.
 
 # System modules
 import logging
+import math
 from typing import Optional, Tuple
 
 # External modules
@@ -62,6 +76,7 @@ import numpy as np
 import torch
 
 # Internal modules
+from .activation_data import sample_normalisation
 from .hooks import resolve_transformer_blocks
 from .sae import TopKSAE
 
@@ -76,7 +91,14 @@ __all__ = [
 ]
 
 
-_MODES = ("reconstruct", "observe", "matched_noise", "identity", "zero")
+_MODES = (
+    "reconstruct", "observe", "matched_noise", "identity", "zero",
+    "modify",
+)
+_SAMPLE_MODES = (
+    "sample_centered_unit_norm",
+    "sample_centered_unit_norm_online",
+)
 
 
 def load_sae_checkpoint(
@@ -227,13 +249,23 @@ class SAESubstitution:
         error's per-token norm.  ``"identity"`` passes the output on
         without reconstructing; a run in this mode must reproduce the
         original forecast exactly.  ``"zero"`` replaces the complete
-        block output by zeros without running the SAE.
+        block output by zeros without running the SAE.  ``"modify"``
+        scales feature ``feature_index`` by ``1 + gamma`` and keeps
+        the reconstruction error.
     steps_per_forecast : int, optional, default = None
         Forward calls per forecast.  When given, call ``i`` is
         attributed to autoregressive step ``i % steps_per_forecast``,
         which holds because each batch of initial states is rolled
         out to the full lead time before the next one starts.  When
         omitted, only totals are recorded.
+    noise_seed : int, optional, default = 0
+        Seed of the matched-noise generator.
+    feature_index : int or None, optional, default = None
+        Dictionary feature scaled in ``"modify"`` mode; required there.
+    gamma : float, optional, default = 0.0
+        Relative change of the feature in ``"modify"`` mode: negative
+        values inhibit it, positive values amplify it, ``-1`` removes
+        it.
 
     Attributes
     ----------
@@ -252,8 +284,9 @@ class SAESubstitution:
     ------
     ValueError
         If ``mode`` is unknown, ``scale`` is not positive, ``mean``
-        does not match the dictionary width, or ``steps_per_forecast``
-        is not positive.
+        does not match the dictionary width, ``steps_per_forecast``
+        is not positive, or ``"modify"`` lacks a valid
+        ``feature_index`` or a finite ``gamma``.
     IndexError
         If ``layer_index`` is out of range.
 
@@ -278,10 +311,14 @@ class SAESubstitution:
             mode: str = "reconstruct",
             steps_per_forecast: Optional[int] = None,
             noise_seed: int = 0,
+            feature_index: Optional[int] = None,
+            gamma: float = 0.0,
     ) -> None:
         self._validate_arguments(
             sae, mean, scale, mode, steps_per_forecast,
         )
+        if mode == "modify":
+            self._validate_modification(sae, feature_index, gamma)
         blocks = resolve_transformer_blocks(network)
         n_blocks = len(blocks)
         if not -n_blocks <= int(layer_index) < n_blocks:
@@ -304,7 +341,12 @@ class SAESubstitution:
         self._residual = np.zeros(n_slots, dtype=np.float64)
         self._signal = np.zeros(n_slots, dtype=np.float64)
         self._vectors = np.zeros(n_slots, dtype=np.int64)
+        self._modified = np.zeros(n_slots, dtype=np.int64)
         self._current_slot = 0
+        self.feature_index = (
+            None if feature_index is None else int(feature_index)
+        )
+        self.gamma = float(gamma)
         self.noise_seed = int(noise_seed)
         self._generator: Optional[torch.Generator] = None
         self._handle: Optional[
@@ -366,9 +408,46 @@ class SAESubstitution:
                 f"{steps_per_forecast}."
             )
 
-    def reconstruct(self, hidden: torch.Tensor) -> torch.Tensor:
+    @staticmethod
+    def _validate_modification(
+            sae: TopKSAE,
+            feature_index: Optional[int],
+            gamma: float,
+    ) -> None:
         r'''
-        Map a residual stream through the autoencoder and back.
+        Check the feature and strength of a modification run.
+
+        Parameters
+        ----------
+        sae : TopKSAE
+            Trained dictionary.
+        feature_index : int or None
+            Feature to scale.
+        gamma : float
+            Relative change of the feature.
+
+        Raises
+        ------
+        ValueError
+            If the feature is missing or outside the dictionary, or
+            if ``gamma`` is not finite.
+        '''
+        if feature_index is None or not (
+            0 <= int(feature_index) < sae.n_dict
+        ):
+            raise ValueError(
+                f"mode='modify' needs feature_index in [0, {sae.n_dict}),"
+                f" got {feature_index}."
+            )
+        if not math.isfinite(float(gamma)):
+            raise ValueError(f"gamma must be finite, got {gamma}.")
+
+    def _encode(
+            self,
+            hidden: torch.Tensor,
+    ) -> Tuple[torch.Tensor, torch.Tensor, torch.Tensor, bool]:
+        r'''
+        Encode a residual stream and record its reconstruction error.
 
         The reconstruction error is added to the statistics of the
         current step slot.
@@ -380,8 +459,11 @@ class SAESubstitution:
 
         Returns
         -------
-        torch.Tensor
-            Reconstruction with the input's shape and dtype.
+        Tuple[torch.Tensor, torch.Tensor, torch.Tensor, bool]
+            The output in float32, the normalised reconstruction and
+            the sparse activations (both flattened to
+            ``(n_tokens, ...)``), and whether the dictionary uses
+            per-vector normalisation.
 
         Raises
         ------
@@ -407,14 +489,11 @@ class SAESubstitution:
             )
         # Keep the token axis intact while subtracting a position-dependent
         # mean. Only normalised vectors are flattened for the shared SAE.
-        cached_sample_mode = (
-            self.sae.normalisation_mode == "sample_centered_unit_norm"
-        )
         online_sample_mode = (
             self.sae.normalisation_mode
             == "sample_centered_unit_norm_online"
         )
-        sample_mode = cached_sample_mode or online_sample_mode
+        sample_mode = self.sae.normalisation_mode in _SAMPLE_MODES
         if sample_mode:
             normalised_full = self.sae.normalise(hidden_float)
         else:
@@ -424,7 +503,7 @@ class SAESubstitution:
             hidden_float.reshape(-1, hidden.shape[-1])
             if online_sample_mode else normalised
         )
-        recon, _, _ = self.sae(sae_input)
+        recon, acts, _ = self.sae(sae_input)
 
         slot = self._current_slot
         self._residual[slot] += float(
@@ -432,13 +511,93 @@ class SAESubstitution:
         )
         self._signal[slot] += float(normalised.pow(2).sum())
         self._vectors[slot] += int(normalised.shape[0])
+        return hidden_float, recon, acts, sample_mode
 
+    def reconstruct(self, hidden: torch.Tensor) -> torch.Tensor:
+        r'''
+        Map a residual stream through the autoencoder and back.
+
+        The reconstruction error is added to the statistics of the
+        current step slot.
+
+        Parameters
+        ----------
+        hidden : torch.Tensor
+            Block output shaped ``(..., n_input)``.
+
+        Returns
+        -------
+        torch.Tensor
+            Reconstruction with the input's shape and dtype.
+
+        Raises
+        ------
+        ValueError
+            If the trailing dimension does not match the dictionary.
+        '''
+        hidden_float, recon, _, sample_mode = self._encode(hidden)
         recon_full = recon.reshape(hidden.shape)
         if sample_mode:
             restored = self.sae.denormalise(recon_full, reference=hidden_float)
         else:
+            mean = self.mean.to(hidden_float.device)
             restored = recon_full / self.scale + mean
         return restored.to(hidden.dtype)
+
+    def _decoder_atom(self) -> torch.Tensor:
+        r'''
+        Return the modified feature's atom exactly as ``decode`` uses it.
+
+        Returns
+        -------
+        torch.Tensor
+            Decoder row of ``feature_index``, shaped ``(n_input,)``.
+        '''
+        atom = self.sae.w_dec[self.feature_index]
+        if self.sae.unit_norm_decoder:
+            atom = atom / atom.norm().clamp_min(1e-8)
+        return atom
+
+    def modify(self, hidden: torch.Tensor) -> torch.Tensor:
+        r'''
+        Scale one feature by ``1 + gamma`` and keep the SAE error.
+
+        Implements :math:`h + D(\tilde\alpha) - D(\alpha)` in raw
+        space.  The decoder difference is the rank-one term
+        ``gamma * alpha_f * d_f``; the inverse normalisation multiplies
+        it by each token's centred norm (per-vector modes) or divides
+        it by the global scale.  The term is added to the untouched
+        input, so ``gamma = 0`` returns ``hidden`` bit for bit.
+
+        Parameters
+        ----------
+        hidden : torch.Tensor
+            Block output shaped ``(..., n_input)``.
+
+        Returns
+        -------
+        torch.Tensor
+            Modified activations with the input's shape and dtype.
+
+        Raises
+        ------
+        ValueError
+            If the trailing dimension does not match the dictionary.
+        '''
+        hidden_float, _, acts, sample_mode = self._encode(hidden)
+        feature_acts = acts[:, self.feature_index]
+        self._modified[self._current_slot] += int(
+            (feature_acts > 0).sum()
+        )
+        atom = self._decoder_atom().to(feature_acts)
+        delta = (self.gamma * feature_acts)[:, None] * atom[None, :]
+        delta = delta.reshape(hidden.shape)
+        if sample_mode:
+            _, _, norm = sample_normalisation(hidden_float)
+            delta = delta * norm
+        else:
+            delta = delta / self.scale
+        return hidden + delta.to(hidden.dtype)
 
     def matched_noise(
             self,
@@ -514,6 +673,8 @@ class SAESubstitution:
             return output
         if self.mode == "zero":
             return torch.zeros_like(output)
+        if self.mode == "modify":
+            return self.modify(output)
         reconstruction = self.reconstruct(output)
         if self.mode == "observe":
             return output
@@ -575,10 +736,11 @@ class SAESubstitution:
         -------
         dict or None
             ``step``, ``explained_variance``, ``mean_signal_energy``
-            (mean squared norm of a normalised token vector) and
-            ``n_vectors``, each an array over steps; entries are NaN
-            for steps with nothing reconstructed.  None when step
-            statistics were not requested.
+            (mean squared norm of a normalised token vector),
+            ``n_vectors`` and ``n_modified_tokens`` (tokens on which
+            the modified feature fired), each an array over steps;
+            entries are NaN for steps with nothing reconstructed.
+            None when step statistics were not requested.
         '''
         if self.steps_per_forecast is None:
             return None
@@ -595,4 +757,5 @@ class SAESubstitution:
             "explained_variance": explained,
             "mean_signal_energy": energy,
             "n_vectors": self._vectors.copy(),
+            "n_modified_tokens": self._modified.copy(),
         }

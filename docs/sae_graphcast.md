@@ -85,9 +85,9 @@ python -m evaluation.sae.sae_temporal_spectrum \
 严格模式使用独立配置和目录，不会读取或覆盖上面的旧实验：
 
 ~~~text
-模式                                    缓存内容            dtype    训练打乱
-sample_centered_unit_norm               已标准化激活        float16  全局 token
-sample_centered_unit_norm_online        原始模型激活        float32  逐时刻、时刻内
+模式                                    缓存内容        dtype                         训练打乱
+sample_centered_unit_norm               已标准化激活    float16                       全局 token
+sample_centered_unit_norm_online        原始模型激活    train/val float16, test float32  逐时刻、时刻内
 ~~~
 
 sample_centered_unit_norm_online 在 SAE forward 内依次执行逐向量减均值、
@@ -96,7 +96,19 @@ sample_centered_unit_norm_online 在 SAE forward 内依次执行逐向量减均�
 512 个 token 先在时刻内打乱，再分成四个 batch size 128 的 batch；任何
 训练 batch 都不会混合两个时刻。
 
-严格缓存的 train 和 val 可用以下命令依次提交：
+严格缓存的存储精度由 cache_dtype 按 split 设置。train 与 val 存
+float16 以减半训练读取量，写盘时拒绝超出 float16 范围或非有限的值；
+test 存 float32，测试集评估的输入不经量化。读取时一律转为 float32。
+一次运行在同一进程内依次写出 splits 中的 train、val、test，并原地覆盖
+已有缓存：每个 split 先删除其 *_meta.npz 再重写数组，中断时该 split
+缺少元数据，训练会拒绝使用。
+
+严格训练配置固定 precision=bf16-mixed：前向与损失在 bfloat16 autocast
+下计算，参数、梯度与 Adam 状态为 float32，TopK 选择、训练中的验证和
+sae_best.pt 的选择均为 float32。in_memory=true 可把 float16 训练缓存
+一次读入内存（约 60 GiB）。
+
+严格缓存的 train、val、test 用以下命令一次生成：
 
 ~~~bash
 CONFIG_NAME=sae/sae_cache_graphcast_strict \
@@ -130,16 +142,43 @@ bash scripts/run_sae_sweep_tmux.sh
 ~~~
 
 严格配置固定 batch_size=128、total_steps=50000、
-warmup_steps=5000、dead_after_samples=3000000，并关闭 encoder
-bias。输出目录为 data/sae/layer7_graphcast_strict/dict_m<m>_k<k>。
-严格 raw float32 缓存约为对应 float16 缓存的两倍，旧
-layer7_graphcast 缓存不能复用。
+warmup_steps=5000、dead_after_samples=3000000、precision=bf16-mixed，
+并关闭 encoder bias。输出目录为
+data/sae/layer7_graphcast_strict/dict_m<m>_k<k>。旧 layer7_graphcast
+缓存存的是已标准化向量，不能复用。
 
 训练期间每次验证后都会比较 val/recon_loss。若该值有限且严格低于此前
 最佳值，则立即覆盖保存 sae_best.pt；训练全部完成后仍保存最终步模型为
 sae.pt。两个 checkpoint 都记录 best_step 和 best_val_recon_loss。
 Sweep 仍以 sae.pt 是否存在判断一个组合是否完整完成，因此只有
 sae_best.pt 的中断任务不会被误判为完成。
+
+## 特征修改（feature modification）
+
+复现 MacMillan & Ouellette (2025, arXiv:2512.24440) 3.1 节：在每次前向中
+把第 f 个特征按 `1+γ` 缩放，并保留 SAE 重建误差，
+
+~~~text
+h_mod = D(α̃) + (h − D(α)),   α̃_f = (1+γ) α_f
+~~~
+
+由于解码与逆标准化都是仿射的，实现等价于
+`h + γ·α_f·d_f·r`（严格模式，r 为逐向量中心化范数），因此 γ=0 时
+逐位等于原模型，特征未激活的 token 不受影响。入口为
+`sae.mode=modify sae.feature_index=<f> sae.gamma=<γ>`；
+`sae_insitu_by_step.csv` 额外记录每步被修改的 token 数。
+
+热浪个例（2020-07-05 起报，默认特征 1838，7 个 γ 档依次运行）：
+
+~~~bash
+nohup scripts/run_feature_modification_sweep.sh \
+  > logs/feature_modification_sweep.log 2>&1 &
+python -m evaluation.sae.feature_modification_heatwave
+~~~
+
+默认起报区间 2020-07-03 00 至 07-06 18 恰为 det_forecast_001 的一个
+16 起报 batch，分析脚本先检查 γ=0 与 det_forecast_001 逐位一致
+（`gamma0_check.csv`），再输出区域 T2m 曲线、响应-γ 曲线和差值图。
 
 ## 验证
 

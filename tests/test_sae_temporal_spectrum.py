@@ -26,7 +26,7 @@ def test_spectrum_config_targets_only_main_sae() -> None:
         cfg = compose(config_name="sae/sae_spectrum")
 
     assert cfg.layer_index == 7
-    assert cfg.sae_path.endswith("dict_m4096_k32/sae.pt")
+    assert cfg.sae_path.endswith("dict_m4096_k32/sae_best.pt")
     assert cfg.cache_path.endswith("layer7/train.npy")
     assert cfg.output_names.figure == "figure_sae_timescales.png"
     assert set(cfg.targets) == {

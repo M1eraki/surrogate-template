@@ -15,7 +15,9 @@ let that regime dominate the gradient.
 
 The opt-in strict GraphCast mode is different: it shuffles snapshots, then
 tokens within each snapshot, and yields batches that never cross a snapshot
-boundary. Raw float32 vectors are normalized inside the SAE.
+boundary. Raw vectors, cached as float32 or float16, are normalized inside
+the SAE in float32. ``precision=bf16-mixed`` (the strict preset) runs each
+training step under bfloat16 autocast; validation stays float32.
 
 Two control runs reuse this same script and the same cache, and both
 are prerequisites for taking any feature interpretation seriously:
@@ -71,6 +73,46 @@ _NORMALISATION_MODES = (
 
 
 _STRICT_MODE = "sample_centered_unit_norm_online"
+_STRICT_CACHE_DTYPES = ("float32", "float16")
+_PRECISIONS = ("32-true", "bf16-mixed")
+
+
+def _autocast_context(precision: str, device: object) -> object:
+    r'''
+    Return the autocast context for one training step.
+
+    ``bf16-mixed`` runs matrix products in bfloat16 while parameters,
+    gradients and Adam state stay float32, so no gradient scaler is
+    needed.  Validation never enters this context and stays float32.
+
+    Parameters
+    ----------
+    precision : str
+        ``"32-true"`` or ``"bf16-mixed"``.
+    device : torch.device
+        Device the step runs on.
+
+    Returns
+    -------
+    contextlib.AbstractContextManager
+        Autocast for ``bf16-mixed``, otherwise a no-op context.
+
+    Raises
+    ------
+    ValueError
+        If ``precision`` is not supported.
+    '''
+    import contextlib
+
+    import torch
+
+    if precision not in _PRECISIONS:
+        raise ValueError(
+            f"precision must be one of {_PRECISIONS}, got {precision!r}."
+        )
+    if precision == "32-true":
+        return contextlib.nullcontext()
+    return torch.autocast(device_type=device.type, dtype=torch.bfloat16)
 
 
 def _validate_cache_mean_shape(
@@ -137,6 +179,7 @@ def _build_loader(
             batch_size=int(cfg.batch_size),
             shuffle=shuffle,
             seed=int(cfg.get("seed", 0) or 0),
+            in_memory=bool(cfg.get("in_memory", False)),
         )
         main_logger.info(
             "Loaded strict stream %s: %d snapshots x %d tokens, dim %d",
@@ -442,17 +485,16 @@ def _validate_strict_cache_contract(
         cache_path: object,
         meta_path: object,
 ) -> None:
-    r"""Require raw float32 arrays and explicit strict cache metadata."""
+    r"""Require raw arrays whose dtype matches their strict metadata.
+
+    The cache may be float32 or float16; the array on disk must be the
+    dtype its metadata declares, which also catches a split whose array
+    was being rewritten when a caching run stopped.
+    """
     from pathlib import Path
 
     import numpy as np
 
-    array = np.load(str(cache_path), mmap_mode="r")
-    if array.dtype != np.float32:
-        raise ValueError(
-            f"Strict GraphCast cache must be float32, got {array.dtype} "
-            f"at {cache_path}."
-        )
     metadata_path = Path(str(meta_path))
     if not metadata_path.exists():
         raise FileNotFoundError(
@@ -462,20 +504,32 @@ def _validate_strict_cache_contract(
         required = {
             "normalisation_mode": _STRICT_MODE,
             "cache_values": "raw",
-            "cache_dtype": "float32",
         }
-        for key, expected in required.items():
+        for key in ("cache_dtype", *required):
             if key not in metadata.files:
                 raise ValueError(
                     f"Strict GraphCast metadata {metadata_path} is "
                     f"missing {key!r}."
                 )
+        declared = str(metadata["cache_dtype"].item())
+        for key, expected in required.items():
             actual = str(metadata[key].item())
             if actual != expected:
                 raise ValueError(
                     f"Strict GraphCast metadata {key} must be "
                     f"{expected!r}, got {actual!r}."
                 )
+    if declared not in _STRICT_CACHE_DTYPES:
+        raise ValueError(
+            f"Strict GraphCast metadata cache_dtype must be one of "
+            f"{_STRICT_CACHE_DTYPES}, got {declared!r}."
+        )
+    array = np.load(str(cache_path), mmap_mode="r")
+    if array.dtype != np.dtype(declared):
+        raise ValueError(
+            f"Strict GraphCast cache {cache_path} is {array.dtype}, but "
+            f"its metadata declares {declared}."
+        )
 
 
 def _checkpoint_payload(
@@ -488,9 +542,13 @@ def _checkpoint_payload(
         training_step: int,
         best_step: object,
         best_val_recon_loss: object,
+        precision: str = "32-true",
+        cache_dtype: str = "",
 ) -> dict:
     r"""Build the self-describing SAE checkpoint payload."""
     return {
+        "precision": str(precision),
+        "cache_dtype": str(cache_dtype),
         "state_dict": sae.state_dict(),
         "n_input": sae.n_input,
         "n_dict": sae.n_dict,
@@ -550,10 +608,9 @@ def train_task(cfg: DictConfig) -> None:
         else ("cuda" if torch.cuda.is_available() else "cpu")
     )
 
-    train_loader = _build_loader(cfg, cfg.cache_path, shuffle=True)
-    val_loader = None
-    if cfg.get("val_cache_path", None) is not None:
-        val_loader = _build_val_loader(cfg, cfg.val_cache_path)
+    precision = str(cfg.get("precision", "32-true"))
+    # Rejects an unknown precision before any cache is read.
+    _autocast_context(precision, device)
 
     cache_meta_path = Path(str(cfg.cache_meta_path))
     if not cache_meta_path.exists():
@@ -571,6 +628,11 @@ def train_task(cfg: DictConfig) -> None:
             str(metadata["normalisation_mode"].item())
             if "normalisation_mode" in metadata.files
             else "centered_mean_norm"
+        )
+        cache_dtype = (
+            str(metadata["cache_dtype"].item())
+            if "cache_dtype" in metadata.files
+            else ""
         )
     expected_mode = cfg.get("normalisation_mode", normalisation_mode)
     if expected_mode != normalisation_mode:
@@ -592,7 +654,7 @@ def train_task(cfg: DictConfig) -> None:
             _validate_strict_cache_contract(
                 cfg.cache_path, cache_meta_path,
             )
-        if val_loader is not None:
+        if cfg.get("val_cache_path", None) is not None:
             val_path = Path(str(cfg.val_cache_path))
             val_meta = val_path.with_name(f"{val_path.stem}_meta.npz")
             with np.load(val_meta, allow_pickle=False) as metadata:
@@ -605,6 +667,16 @@ def train_task(cfg: DictConfig) -> None:
         normalisation_mode,
         cache_meta_path,
     )
+    main_logger.info(
+        "Cache dtype %s, training precision %s",
+        cache_dtype or "unrecorded",
+        precision,
+    )
+
+    train_loader = _build_loader(cfg, cfg.cache_path, shuffle=True)
+    val_loader = None
+    if cfg.get("val_cache_path", None) is not None:
+        val_loader = _build_val_loader(cfg, cfg.val_cache_path)
 
     # Catch a width mismatch here rather than as an opaque matmul
     # error thousands of steps in. Network widths differ between runs
@@ -696,6 +768,8 @@ def train_task(cfg: DictConfig) -> None:
                 "cache_path": str(cfg.cache_path),
                 "cache_meta_path": str(cache_meta_path),
                 "normalisation_mode": normalisation_mode,
+                "cache_dtype": cache_dtype,
+                "precision": precision,
             }
         )
 
@@ -710,13 +784,18 @@ def train_task(cfg: DictConfig) -> None:
         # The rate this step actually uses. Reading it after
         # scheduler.step() would report the next step's rate instead.
         learning_rate = float(optimiser.param_groups[0]["lr"])
+        # float16 caches arrive as float32 batches from the loaders.
         batch = next(batches).to(device, non_blocking=True)
-        loss, metrics = estimate_sae_loss(
-            sae,
-            batch,
-            step=step,
-            dead_after_steps=int(cfg.dead_after_steps),
-        )
+        # Only the forward pass and loss run under autocast; backward,
+        # clipping, the Adam step and decoder renormalisation act on
+        # the float32 parameters.
+        with _autocast_context(precision, device):
+            loss, metrics = estimate_sae_loss(
+                sae,
+                batch,
+                step=step,
+                dead_after_steps=int(cfg.dead_after_steps),
+            )
 
         optimiser.zero_grad(set_to_none=True)
         loss.backward()
@@ -807,6 +886,8 @@ def train_task(cfg: DictConfig) -> None:
                         training_step=step,
                         best_step=best_step,
                         best_val_recon_loss=best_val_recon_loss,
+                        precision=precision,
+                        cache_dtype=cache_dtype,
                     ),
                     out_dir / "sae_best.pt",
                 )
@@ -853,6 +934,8 @@ def train_task(cfg: DictConfig) -> None:
             training_step=last_step,
             best_step=best_step,
             best_val_recon_loss=best_val_recon_loss,
+            precision=precision,
+            cache_dtype=cache_dtype,
         ),
         out_dir / "sae.pt",
     )

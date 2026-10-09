@@ -54,7 +54,14 @@ def test_strict_presets_are_isolated_and_keep_approved_schedule() -> None:
     assert not train.sae.encoder_bias
     assert train.sae.unit_norm_decoder
     assert not train.in_memory
+    assert train.precision == "bf16-mixed"
+    assert list(cache.splits) == ["train", "val", "test"]
+    assert cache.split is None
+    assert OmegaConf.to_container(cache.cache_dtype) == {
+        "train": "float16", "val": "float16", "test": "float32",
+    }
     assert existing.cache_dir == "data/sae/layer7_graphcast"
+    assert existing.precision == "32-true"
 
 
 def test_strict_cache_writes_raw_float32_without_sidecars(
@@ -240,14 +247,20 @@ def test_strict_training_loader_uses_snapshot_stream(tmp_path: Path) -> None:
 
 
 @pytest.mark.parametrize(
-    ("dtype", "cache_values", "message"),
+    ("dtype", "declared", "cache_values", "message"),
     [
-        (np.float16, "raw", "float32"),
-        (np.float32, "normalised", "raw"),
+        (np.float16, "float32", "raw", "metadata declares float32"),
+        (np.float32, "float16", "raw", "metadata declares float16"),
+        (np.float32, "float32", "normalised", "raw"),
+        (np.int8, "int8", "raw", "must be one of"),
     ],
 )
 def test_strict_cache_contract_rejects_incompatible_cache(
-        tmp_path: Path, dtype: object, cache_values: str, message: str,
+        tmp_path: Path,
+        dtype: object,
+        declared: str,
+        cache_values: str,
+        message: str,
 ) -> None:
     from MyModel.interpret.train_sae import _validate_strict_cache_contract
 
@@ -260,10 +273,57 @@ def test_strict_cache_contract_rejects_incompatible_cache(
         scale=np.float64(1.0),
         normalisation_mode=np.asarray(STRICT_MODE),
         cache_values=np.asarray(cache_values),
-        cache_dtype=np.asarray(np.dtype(dtype).name),
+        cache_dtype=np.asarray(declared),
     )
     with pytest.raises(ValueError, match=message):
         _validate_strict_cache_contract(path, meta)
+
+
+@pytest.mark.parametrize("dtype", [np.float32, np.float16])
+def test_strict_cache_contract_accepts_declared_dtype(
+        tmp_path: Path, dtype: object,
+) -> None:
+    from MyModel.interpret.train_sae import _validate_strict_cache_contract
+
+    path = tmp_path / "train.npy"
+    meta = tmp_path / "train_meta.npz"
+    np.save(path, np.zeros((2, 3, 4), dtype=dtype))
+    np.savez(
+        meta,
+        normalisation_mode=np.asarray(STRICT_MODE),
+        cache_values=np.asarray("raw"),
+        cache_dtype=np.asarray(np.dtype(dtype).name),
+    )
+
+    _validate_strict_cache_contract(path, meta)
+
+
+def test_strict_cache_contract_requires_declared_dtype(
+        tmp_path: Path,
+) -> None:
+    from MyModel.interpret.train_sae import _validate_strict_cache_contract
+
+    path = tmp_path / "train.npy"
+    meta = tmp_path / "train_meta.npz"
+    np.save(path, np.zeros((2, 3, 4), dtype=np.float32))
+    np.savez(
+        meta,
+        normalisation_mode=np.asarray(STRICT_MODE),
+        cache_values=np.asarray("raw"),
+    )
+
+    with pytest.raises(ValueError, match="missing 'cache_dtype'"):
+        _validate_strict_cache_contract(path, meta)
+
+
+def test_strict_cache_contract_requires_metadata(tmp_path: Path) -> None:
+    from MyModel.interpret.train_sae import _validate_strict_cache_contract
+
+    path = tmp_path / "train.npy"
+    np.save(path, np.zeros((2, 3, 4), dtype=np.float16))
+
+    with pytest.raises(FileNotFoundError, match="metadata not found"):
+        _validate_strict_cache_contract(path, tmp_path / "train_meta.npz")
 
 
 def test_small_strict_training_and_checkpoint(tmp_path: Path) -> None:

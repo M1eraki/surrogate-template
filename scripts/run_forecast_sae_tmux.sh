@@ -16,6 +16,10 @@
 #   # another dictionary from the sweep
 #   SAE_DICT=dict_m4096_k64 scripts/run_forecast_sae_tmux.sh
 #
+#   # the final training step instead of the default sae_best.pt; its
+#   # experiment name carries no _best suffix
+#   SAE_CHECKPOINT=sae.pt scripts/run_forecast_sae_tmux.sh
+#
 #   # plumbing check: the hook is installed but passes activations
 #   # through, over one batch of 16 initial states; the result must
 #   # match det_forecast_001 on those states
@@ -40,6 +44,13 @@
 #       SESSION_NAME=forecast-zero-l7-lead6h \
 #       scripts/run_forecast_sae_tmux.sh
 #
+#   # feature intervention (MacMillan & Ouellette 2025, Sec. 3.1):
+#   # scale feature 1838 by 1 + gamma on every step, keeping the SAE
+#   # error; SAE_GAMMA=0 must reproduce det_forecast_001 bit for bit
+#   SAE_CACHE_DIR=data/sae/layer7_graphcast_strict \
+#       SAE_DICT=dict_m4096_k64 SAE_MODE=modify \
+#       SAE_FEATURE=1838 SAE_GAMMA=0.1 scripts/run_forecast_sae_tmux.sh
+#
 #   # one substituted step and nothing else: the L1 question the
 #   # dictionary was trained for, at a fortieth of the cost of the
 #   # ten-day rollout
@@ -60,13 +71,42 @@ SAE_LAYER="${SAE_LAYER:-7}"
 SAE_DICT="${SAE_DICT:-dict_m4096_k32}"
 SAE_CACHE_DIR="${SAE_CACHE_DIR:-data/sae/layer${SAE_LAYER}}"
 SAE_MODE="${SAE_MODE:-reconstruct}"
+# Lowest validation reconstruction loss by default; sae.pt is the final
+# training step.
+SAE_CHECKPOINT="${SAE_CHECKPOINT:-sae_best.pt}"
 INIT_FREQ="${INIT_FREQ:-6h}"
 LEAD_TIME="${LEAD_TIME:-10D}"
 N_STORE_FREQ="${N_STORE_FREQ:-4}"
+# Only read by SAE_MODE=modify.
+SAE_FEATURE="${SAE_FEATURE:-null}"
+SAE_GAMMA="${SAE_GAMMA:-0.0}"
+
+if [[ "${SAE_MODE}" == "modify" && "${SAE_FEATURE}" == "null" ]]; then
+    echo "SAE_MODE=modify needs SAE_FEATURE" >&2
+    exit 1
+fi
+# tmux session names may not contain dots: -0.05 -> m0p05.
+GAMMA_TAG="${SAE_GAMMA#+}"
+GAMMA_TAG="${GAMMA_TAG//./p}"
+GAMMA_TAG="${GAMMA_TAG//-/m}"
 
 DEFAULT_EXP="det_forecast_001_sae_l${SAE_LAYER}_${SAE_DICT#dict_}"
+# Stores written before sae_best.pt existed used sae.pt under the bare
+# name; io.recreate_store=true would delete them if the best-checkpoint
+# run reused it.
+case "${SAE_CHECKPOINT}" in
+    sae.pt) ;;
+    sae_best.pt) DEFAULT_EXP+="_best" ;;
+    *)
+        suffix="${SAE_CHECKPOINT%.pt}"
+        DEFAULT_EXP+="_${suffix#sae_}"
+        ;;
+esac
 if [[ "${SAE_MODE}" != "reconstruct" ]]; then
     DEFAULT_EXP+="_${SAE_MODE}"
+fi
+if [[ "${SAE_MODE}" == "modify" ]]; then
+    DEFAULT_EXP+="_f${SAE_FEATURE}_g${GAMMA_TAG}"
 fi
 if [[ "${INIT_FREQ}" != "6h" ]]; then
     DEFAULT_EXP+="_init${INIT_FREQ}"
@@ -109,5 +149,8 @@ exec "${SCRIPT_DIR}/run_forecast_tmux.sh" \
     "sae.layer_index=${SAE_LAYER}" \
     "sae.cache_dir=${SAE_CACHE_DIR}" \
     "sae.dict_name=${SAE_DICT}" \
+    "sae.checkpoint=${SAE_CHECKPOINT}" \
     "sae.mode=${SAE_MODE}" \
+    "sae.feature_index=${SAE_FEATURE}" \
+    "sae.gamma=${SAE_GAMMA}" \
     "$@"

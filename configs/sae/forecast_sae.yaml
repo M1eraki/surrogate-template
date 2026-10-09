@@ -18,7 +18,10 @@ sae:
   layer_index: 7
   cache_dir: data/sae/layer${sae.layer_index}
   dict_name: dict_m4096_k32
-  sae_path: ${sae.cache_dir}/${sae.dict_name}/sae.pt
+  # The dictionary with the lowest validation reconstruction loss. Set
+  # sae.checkpoint=sae.pt to use the final training step instead.
+  checkpoint: sae_best.pt
+  sae_path: ${sae.cache_dir}/${sae.dict_name}/${sae.checkpoint}
   # The training split's metadata defines the normalised space the
   # dictionary was fitted in; the validation metadata reuses it.
   meta_path: ${sae.cache_dir}/train_meta.npz
@@ -34,8 +37,16 @@ sae:
   #              short run must reproduce the original forecast.
   # zero:        replace the complete block output by zeros without
   #              evaluating the SAE; this is the full-layer ablation.
-  # Reconstruct, observe and matched_noise runs write
+  # modify:      h + D(s*alpha) - D(alpha): scale feature_index by
+  #              1 + gamma and keep the reconstruction error
+  #              (MacMillan & Ouellette 2025, Sec. 3.1). gamma=0
+  #              reproduces the original forecast bit for bit.
+  # Reconstruct, observe, matched_noise and modify runs write
   # sae_insitu_by_step.csv beside the forecast store.
   mode: reconstruct
   # Seed of the matched-noise generator.
   noise_seed: 0
+  # Feature and relative change used by mode=modify; gamma < 0
+  # inhibits, gamma > 0 amplifies, gamma = -1 removes the feature.
+  feature_index: null
+  gamma: 0.0

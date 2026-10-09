@@ -13,7 +13,10 @@ layer_index: 7
 cache_dir: data/sae/layer${layer_index}
 dict_dir: ${cache_dir}/dict_m4096_k32
 
-sae_path: ${dict_dir}/sae.pt
+# The dictionary with the lowest validation reconstruction loss. Set
+# sae_checkpoint=sae.pt to use the final training step instead.
+sae_checkpoint: sae_best.pt
+sae_path: ${dict_dir}/${sae_checkpoint}
 
 # The atlas is built on the training cache: it is 40x longer than the
 # validation year, so seasonal profiles and the low-frequency end of

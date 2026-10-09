@@ -75,6 +75,9 @@ val_batches: 20
 
 num_workers: 4
 device: null  # null selects cuda when available
+# Training-step precision: 32-true or bf16-mixed. Validation always
+# runs in float32.
+precision: 32-true
 seed: 0
 
 logging_level: INFO
