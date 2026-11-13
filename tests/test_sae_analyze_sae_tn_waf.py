@@ -7,6 +7,7 @@ import argparse
 # External modules
 import numpy as np
 import pandas as pd
+import pytest
 import xarray as xr
 
 # Internal modules
@@ -22,6 +23,60 @@ def test_analysis_contract_is_500hpa_only() -> None:
     assert waf.SMOOTH_FILE == "tn_waf_500hpa_smooth24h.nc"
     assert waf.REGIONAL_FILE == "tn_waf_500hpa_regional.csv"
     assert waf.CHECK_FILE == "tn_waf_500hpa_checks.json"
+
+
+def _weak_wind_wave() -> tuple[xr.DataArray, xr.DataArray, xr.DataArray]:
+    r'''A non-constant wave and a non-zero 3 m/s background wind.'''
+    latitude = np.arange(20.0, 61.0, 10.0)
+    longitude = np.arange(0.0, 360.0, 45.0)
+    phi, lam = np.meshgrid(np.radians(latitude), np.radians(longitude),
+                           indexing="ij")
+    grid = {"dims": ("latitude", "longitude"),
+            "coords": {"latitude": latitude, "longitude": longitude}}
+    psi = xr.DataArray(1.0e7 * np.cos(2.0 * lam + phi), **grid)
+    return psi, xr.full_like(psi, 3.0), xr.zeros_like(psi)
+
+
+def test_nonzero_background_below_five_metres_per_second_is_not_masked(
+) -> None:
+    r'''Every non-zero background speed remains in the TN-WAF calculation.'''
+    psi, ubar, vbar = _weak_wind_wave()
+
+    flux = waf.tn_waf(psi, ubar, vbar)
+
+    assert not bool(flux["weak_background_wind"].any())
+    assert bool(np.isfinite(flux["waf_x"].isel(latitude=slice(1, -1))).all())
+
+
+def test_reference_keeps_nonzero_background_below_five_metres_per_second(
+) -> None:
+    r'''The independent NumPy implementation uses the same zero-only mask.'''
+    psi, ubar, vbar = _weak_wind_wave()
+
+    fx, fy = waf.reference_waf(
+        psi.values, ubar.values, vbar.values,
+        psi["latitude"].values, psi["longitude"].values,
+    )
+
+    assert np.isfinite(fx[1:-1]).all()
+    assert np.isfinite(fy[1:-1]).all()
+
+
+def test_min_wind_cli_is_retained_only_as_zero_compatibility_option() -> None:
+    r'''The default is unmasked and a positive threshold is rejected.'''
+    args = waf.build_parser().parse_args([])
+    assert args.min_wind == 0.0
+    args.min_wind = 5.0
+    with pytest.raises(ValueError, match="must be 0"):
+        waf._validate_args(args)
+
+
+def test_tn_waf_rejects_a_positive_legacy_threshold() -> None:
+    r'''Direct callers cannot silently restore the removed weak-wind mask.'''
+    psi, ubar, vbar = _weak_wind_wave()
+
+    with pytest.raises(ValueError, match="min_wind must be 0"):
+        waf.tn_waf(psi, ubar, vbar, min_wind=5.0)
 
 
 def _synthetic_fields() -> tuple[xr.DataArray, xr.Dataset,
@@ -47,7 +102,7 @@ def _synthetic_fields() -> tuple[xr.DataArray, xr.Dataset,
         "u500_clim": xr.full_like(template, 15.0),
         "v500_clim": xr.full_like(template, 5.0),
     })
-    args = argparse.Namespace(min_wind=5.0, band_lats=[20.0, 80.0],
+    args = argparse.Namespace(min_wind=0.0, band_lats=[20.0, 80.0],
                               boundary="nan")
     return z500, background, args
 
