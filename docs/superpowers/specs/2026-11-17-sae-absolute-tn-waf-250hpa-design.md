@@ -27,7 +27,9 @@ and the 15 calendar days on either side).
 The change consists of three parts:
 
 1. Extend `evaluation/sae/export_sae_dynamics_6hourly.py` to add `u250` and
-   `v250` to the existing `dynamics_6hourly.nc` output.
+   `v250` to the existing `dynamics_6hourly.nc` output and retain all 32
+   rollout states from lead hour 0 through 186.  The present 29-state export
+   stops at 168 h and cannot provide four samples for Day +7.
 2. Add a calculation-only script for the absolute 250 hPa T–N flux and its
    horizontal divergence.
 3. Add a plotting-only script for per-event and event-mean 3 x 7 figures.
@@ -156,7 +158,12 @@ Lead days 1 through 7 are calendar-day means.  With a 00 UTC initialization:
 
 - Day +1 uses lead hours 24, 30, 36, and 42;
 - subsequent days use their corresponding four UTC samples; and
-- Day +7 includes the final four samples ending at lead hour 168.
+- Day +7 uses lead hours 168, 174, 180, and 186.
+
+The underlying daily-mean rollout already executes 31 forward calls and holds
+these 32 states.  The exporter must stop truncating that rollout at 29 states.
+All existing exported levels receive the same extended time coordinate, while
+their variable definitions and reader interfaces remain unchanged.
 
 Missing expected times are an error.  At each grid cell, daily means use the
 available values after the common physical mask and save
@@ -274,7 +281,8 @@ Focused tests cover:
 3. final wind-speed and 15 N masks;
 4. periodic longitude and descending-latitude derivatives;
 5. exact four-sample membership for Day +1 through Day +7;
-6. exporter backward compatibility after adding `u250/v250`;
+6. exporter field compatibility after adding `u250/v250` and extending the
+   common time axis from 29 to 32 states;
 7. preservation of every gamma in calculation products and maximum-gamma
    selection by the plotter;
 8. 3 x 7 panel layout, shared scales, blocking box, per-event output, and
