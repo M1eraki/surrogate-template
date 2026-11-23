@@ -1,0 +1,36 @@
+_target_: MyModel.networks.same_arch_swin_unet.SameArchSwinUNet
+
+level_variable_indices: [0, 1, 2, 3, 4, 5]
+surface_variable_indices: [6, 7, 8, 9]
+level_count: 13
+
+# Data grid with both poles as (longitude, latitude). Latitude runs
+# south to north from -90; the network drops that pole row and works
+# on 240 x 120. With coord_source_path null the equiangular default
+# grid is used, which matches the WB2 1.5 degree stores exactly.
+raw_grid_shape: [240, 121]
+coord_source_path: null
+pole_index: 0
+expected_pole_lat: -90.0
+
+# 120 x 60 tokens (patch 2) -> Swin; 60 x 30 tokens -> global attention.
+hires_features: 512
+n_heads: 8
+encoder_depth: 2
+bottleneck_depth: 12
+decoder_depth: 2
+window_size: [12, 12]   # (lon, lat) in tokens, about 36 x 36 degrees
+shift_size: [6, 6]
+mult: 2
+hires_rope_max_l: 26    # 7 * 11.25 / 3, token spacing 3 degrees
+lowres_rope_max_l: 13   # 7 * 11.25 / 6, token spacing 6 degrees
+rope_alpha: 0.025
+
+# Same time-embedding setup as same_arch_det_transformer.yaml; the
+# flow-matching model sets use_time: true, n_input: 164, n_output: 82.
+use_time: false
+n_embedding: 256
+wave_length: 0.1
+
+head_hidden_channels: 256
+use_checkpoint: false

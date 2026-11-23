@@ -85,6 +85,28 @@ class TestCompositesUnittest:
         width = np.diff(result["edges"])
         assert float((bands[2]["pdf"] * width).sum()) == pytest.approx(1.0)
 
+    def test_snapshot_series_is_spatial_max_or_token_sum(self) -> None:
+        r'''max takes the strongest token, sum all 512 of them.'''
+        values = np.zeros((2, 512))
+        values[0, :2] = [4.0, 3.0]
+        values[1, :3] = 3.0
+
+        np.testing.assert_allclose(
+            comp.snapshot_series(values, "max"), [4.0, 3.0],
+        )
+        np.testing.assert_allclose(
+            comp.snapshot_series(values, "sum"), [7.0, 9.0],
+        )
+
+    def test_parser_switches_the_grouping_score(self) -> None:
+        r'''max is the default; sum is accepted.'''
+        parser = comp.build_parser()
+
+        assert parser.parse_args([]).peak_selection_mode == "max"
+        assert parser.parse_args(
+            ["--peak-selection-mode", "sum"],
+        ).peak_selection_mode == "sum"
+
     def test_groups_use_percentiles_of_nonzero_values(self) -> None:
         r'''Zeros never enter a group; bands follow the table.'''
         series = np.r_[np.zeros(5), np.arange(1.0, 101.0)]
@@ -225,6 +247,11 @@ class TestCompositesFunctional:
 
 class TestCompositesErrors:
     r'''Error condition tests.'''
+
+    def test_snapshot_series_rejects_unknown_mode(self) -> None:
+        r'''A mode other than max or sum raises ValueError.'''
+        with pytest.raises(ValueError, match="peak selection mode"):
+            comp.snapshot_series(np.ones((1, 4)), "mean")
 
     def test_histogram_needs_positive_bin_count(self) -> None:
         r'''Zero bins raise ValueError.'''

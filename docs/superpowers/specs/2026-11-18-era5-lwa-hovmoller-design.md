@@ -68,14 +68,25 @@ gives the observed background of the steered-minus-original budgets of
   `lwa/<group>_<Day0 YYYY-MM-DD>.nc`. The cache holds the three fields with
   dims `(time, latitude, longitude)`, plus `valid_time` and `relative_hours`.
   A cached event is reused unless `--overwrite` is given.
+- Weighting: by default, the daily fields are multiplied back by
+  cos(latitude), so the figures show falwa's own output:
+  - ⟨A⟩cosφ (`lwa_baro`);
+  - ⟨F_λ⟩cosφ = F1 + F2 + F3;
+  - term I as the tendency of ⟨A⟩cosφ, still per day.
+  
+  `--divide-cos` keeps the `compute_lwa` fields instead. The cache always
+  holds the `compute_lwa` fields, so switching between the two needs no
+  recomputation.
 - Daily means: the four states of each relative day d (−7 … +7) are averaged.
   This gives 15 rows that match the daily TM classification. A day with a
   NaN state averages its finite states.
 
 ## Composite
 
-- Band mean: the cos(latitude)-weighted mean over `--band SOUTH NORTH`
-  (default 50 75 N), using `common.band_mean`.
+- Latitude: the fields at the single latitude `--latitude` (default
+  60 N), with no band mean. A latitude between two grid rows is
+  interpolated linearly in latitude between them; a latitude on a grid
+  row takes that row. A latitude outside the grid raises `ValueError`.
 - Longitudes: `--longitudes WEST EAST` (default -90 120), drawn in
   [-180, 180) and ordered west to east.
 - Event mean: each event has equal weight; NaN is ignored. The number of
@@ -112,8 +123,13 @@ gives the observed background of the steered-minus-original budgets of
 All outputs go to `--output-dir` (default `evaluation/sae_wave_flow/era5_events`):
 
 - `era5_lwa_hovmoller.png`.
+- `events/<group>_<Day0 YYYY-MM-DD>.png`: one 1 x 3 figure per event, with
+  the same columns, marks and axes as the composite. Each column has one
+  colour scale, shared by all events of both groups, so the events can be
+  compared directly.
 - `era5_lwa_hovmoller.nc`, with variables:
-  - band-mean daily fields per event, dims `(group, event, day, longitude)`;
+  - daily fields at the latitude per event, dims
+    `(group, event, day, longitude)`;
   - their composite, dims `(group, day, longitude)`;
   - the finite-event counts;
   - coordinates for the Day 0 date and the init of each event.
@@ -141,6 +157,8 @@ falwa is run.
 - Failure handling: the error by default, NaN with `--skip-failed`, and
   `ImportError` passing through.
 - Caching: reuse, and recomputation with `--overwrite`.
-- Band mean, longitude window and composite, including NaN events.
+- The latitude line (a grid row, linear between rows, the error outside
+  the grid), the longitude window and the composite, including NaN
+  events.
 - The figure is written with a 2 x 3 layout, and `main` runs end to end on the
   synthetic data.

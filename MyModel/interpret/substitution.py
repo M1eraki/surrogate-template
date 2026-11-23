@@ -52,10 +52,11 @@ Five modes separate five questions:
   .. math::
 
       h_{\mathrm{mod}} = D(\tilde\alpha) + \big(h - D(\alpha)\big),
-      \qquad \tilde\alpha_f = (1 + \gamma)\,\alpha_f.
+      \qquad \tilde\alpha_f = \max\big((1 + \gamma)\,\alpha_f, 0\big).
 
-  Because the decoder and the inverse normalisation are affine, this
-  reduces to ``h + gamma * alpha_f * d_f`` mapped to raw scale, so
+  The floor keeps the activation non-negative, as a TopK code is, so
+  any ``gamma < -1`` removes the feature like ``gamma = -1``.  Because the decoder and the inverse normalisation are affine, this
+  reduces to ``h + (alpha~_f - alpha_f) * d_f`` mapped to raw scale, so
   ``gamma = 0`` reproduces the original forward bit for bit and
   tokens on which the feature is silent are never touched.
 
@@ -265,7 +266,8 @@ class SAESubstitution:
     gamma : float, optional, default = 0.0
         Relative change of the feature in ``"modify"`` mode: negative
         values inhibit it, positive values amplify it, ``-1`` removes
-        it.
+        it.  A modified activation that would turn negative
+        (``gamma < -1``) is set to zero.
 
     Attributes
     ----------
@@ -558,13 +560,44 @@ class SAESubstitution:
             atom = atom / atom.norm().clamp_min(1e-8)
         return atom
 
+    def _feature_change(self, feature_acts: torch.Tensor) -> torch.Tensor:
+        r'''
+        Change of the modified feature's activation, floored at zero.
+
+        The change is ``gamma * alpha_f``, except where the modified
+        activation ``(1 + gamma) * alpha_f`` would be negative
+        (``gamma < -1``): there it is ``-alpha_f``, so the activation
+        is set to zero instead of reversing the atom.  For
+        ``gamma >= -1`` the result is ``gamma * alpha_f`` bit for bit.
+
+        Parameters
+        ----------
+        feature_acts : torch.Tensor
+            Non-negative activations of the feature, ``(n_tokens,)``.
+
+        Returns
+        -------
+        torch.Tensor
+            ``max(gamma * alpha_f, -alpha_f)``, same shape.
+
+        Examples
+        --------
+        >>> substitution.gamma = -3.0  # doctest: +SKIP
+        >>> substitution._feature_change(torch.tensor([2.0]))
+        ... # doctest: +SKIP
+        tensor([-2.])
+        '''
+        return torch.maximum(self.gamma * feature_acts, -feature_acts)
+
     def modify(self, hidden: torch.Tensor) -> torch.Tensor:
         r'''
         Scale one feature by ``1 + gamma`` and keep the SAE error.
 
         Implements :math:`h + D(\tilde\alpha) - D(\alpha)` in raw
         space.  The decoder difference is the rank-one term
-        ``gamma * alpha_f * d_f``; the inverse normalisation multiplies
+        ``gamma * alpha_f * d_f``, with the modified activation floored
+        at zero (see ``_feature_change``); the inverse normalisation
+        multiplies
         it by each token's centred norm (per-vector modes) or divides
         it by the global scale.  The term is added to the untouched
         input, so ``gamma = 0`` returns ``hidden`` bit for bit.
@@ -590,7 +623,8 @@ class SAESubstitution:
             (feature_acts > 0).sum()
         )
         atom = self._decoder_atom().to(feature_acts)
-        delta = (self.gamma * feature_acts)[:, None] * atom[None, :]
+        change = self._feature_change(feature_acts)
+        delta = change[:, None] * atom[None, :]
         delta = delta.reshape(hidden.shape)
         if sample_mode:
             _, _, norm = sample_normalisation(hidden_float)

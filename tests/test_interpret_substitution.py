@@ -677,6 +677,39 @@ class TestSubstitutionEdgeCases:
             atol=1e-5, rtol=1e-5,
         )
 
+    def test_modify_gamma_below_negative_one_floors_at_zero(self) -> None:
+        r'''Gamma < -1 sets the activation to zero, as gamma -1 does.'''
+        sae = _build_online_sae()
+        hidden = _make_input()
+        feature = _partially_active_feature(sae, hidden.reshape(-1, 4))
+        removed, floored = (
+            SAESubstitution(
+                _build_network(), sae, torch.zeros(4), 1.0, 0,
+                mode="modify", feature_index=feature, gamma=gamma,
+            ).modify(hidden)
+            for gamma in (-1.0, -3.0)
+        )
+
+        assert torch.equal(floored, removed)
+        assert not torch.equal(floored, hidden)
+
+    def test_feature_change_is_gamma_times_alpha_above_floor(
+            self,
+    ) -> None:
+        r'''The floor only acts where (1 + gamma) * alpha < 0.'''
+        substitution = SAESubstitution(
+            _build_network(), _build_sae(), torch.zeros(4), 1.0, 0,
+            mode="modify", feature_index=0, gamma=-0.5,
+        )
+        acts = torch.tensor([0.0, 0.3, 2.0])
+
+        kept = substitution._feature_change(acts)
+        substitution.gamma = -2.5
+        floored = substitution._feature_change(acts)
+
+        assert torch.equal(kept, -0.5 * acts)
+        torch.testing.assert_close(floored, -acts)
+
     def test_step_statistics_report_zero_modified_outside_modify(
             self,
     ) -> None:

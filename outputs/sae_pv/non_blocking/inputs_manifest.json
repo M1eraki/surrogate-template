@@ -1,0 +1,239 @@
+{
+  "experiment": "blocking induction",
+  "init_group": "non_blocking",
+  "input_path": "/cerea_raid/users/chaopeng.ji/workspace/GenWeaModel/MyModel/evaluation/sae_onset_feature_swap/lead1_from-non-blocking_amplify-red10_zero-blue10_region_nosplit_lifecycle/sae_dynamics/dynamics_6hourly.nc",
+  "inspection": {
+    "available_pressure_levels_hpa": [
+      300.0,
+      500.0
+    ],
+    "cases": [
+      "2020-03-10 00:00:00",
+      "2020-05-15 00:00:00",
+      "2020-08-18 00:00:00",
+      "2021-01-15 00:00:00",
+      "2021-09-14 00:00:00"
+    ],
+    "common_pressure_levels_hpa": [],
+    "coordinates": [
+      "init",
+      "latitude",
+      "longitude",
+      "time",
+      "source",
+      "source_label",
+      "source_kind",
+      "gamma",
+      "lead_hours",
+      "valid_time",
+      "analysis_time_index"
+    ],
+    "data_variables": [
+      "z300",
+      "u300",
+      "v300",
+      "z500",
+      "u500",
+      "v500"
+    ],
+    "dimensions": {
+      "init": 5,
+      "latitude": 32,
+      "longitude": 64,
+      "source": 5,
+      "time": 29
+    },
+    "layout": "split_levels",
+    "levels_by_role_hpa": {
+      "temperature": [],
+      "u": [
+        300.0,
+        500.0
+      ],
+      "v": [
+        300.0,
+        500.0
+      ]
+    },
+    "missing": [
+      "missing configured temperature variables",
+      "at least 3 common pressure levels are required; found []"
+    ],
+    "ready": false,
+    "sources": [
+      "analysis",
+      "original",
+      "swap,gamma=0.005",
+      "swap,gamma=0.01",
+      "swap,gamma=0.05"
+    ]
+  },
+  "minimal_required_export": {
+    "dimensions": [
+      "init",
+      "source",
+      "time",
+      "pressure",
+      "latitude",
+      "longitude"
+    ],
+    "filename": "pv_multilevel_6hourly.nc",
+    "pressure_levels_hpa": [
+      50,
+      100,
+      150,
+      200,
+      250,
+      300,
+      400,
+      500,
+      600,
+      700,
+      850,
+      925,
+      1000
+    ],
+    "provenance_requirement": "Each source must be exported from its own 6-hourly rollout states; ERA5 temperature cannot be combined with Original or Steered winds.",
+    "variables": {
+      "temperature": {
+        "units": "K"
+      },
+      "u": {
+        "units": "m s-1"
+      },
+      "v": {
+        "units": "m s-1"
+      }
+    }
+  },
+  "outputs_written": [],
+  "raw_missing_fraction": {
+    "u300": 0.0,
+    "u500": 0.0,
+    "v300": 0.0,
+    "v500": 0.0
+  },
+  "recorded_intervention": {
+    "amplified": {
+      "colour": "red",
+      "features": [
+        3765,
+        599,
+        4853,
+        5877,
+        3107,
+        7306,
+        7541,
+        5252,
+        5881,
+        1418
+      ]
+    },
+    "arguments": {
+      "init_group": "non_blocking",
+      "input": "/net/libre/camelot/chaopeng.ji/data/more_level_val_data/wb2_test_same_arch_64_32.zarr",
+      "lead": 1,
+      "lead_sampling": "daily-mean",
+      "max_lead_days": 7,
+      "n_top": 10,
+      "scope": "region",
+      "step_hours": 6
+    },
+    "settings": [
+      {
+        "gamma": 0.005,
+        "source": "swap,gamma=0.005",
+        "zeroed": true
+      },
+      {
+        "gamma": 0.01,
+        "source": "swap,gamma=0.01",
+        "zeroed": true
+      },
+      {
+        "gamma": 0.05,
+        "source": "swap,gamma=0.05",
+        "zeroed": true
+      }
+    ],
+    "zeroed": {
+      "colour": "blue",
+      "features": [
+        4643,
+        7498,
+        7132,
+        499,
+        3662,
+        864,
+        3525,
+        5477,
+        4360,
+        390
+      ]
+    }
+  },
+  "resolved_input_path": "/net/libre/camelot/chaopeng.ji/MyModel/evaluation/sae_onset_feature_swap/lead1_from-non-blocking_amplify-red10_zero-blue10_region_nosplit_lifecycle/sae_dynamics/dynamics_6hourly.nc",
+  "run_parameters": "/net/libre/camelot/chaopeng.ji/MyModel/evaluation/sae_onset_feature_swap/lead1_from-non-blocking_amplify-red10_zero-blue10_region_nosplit_lifecycle/run_parameters.json",
+  "selected_cases": [
+    {
+      "case_id": "2020-03-10",
+      "init_time": "2020-03-10T00:00:00"
+    },
+    {
+      "case_id": "2020-05-15",
+      "init_time": "2020-05-15T00:00:00"
+    },
+    {
+      "case_id": "2020-08-18",
+      "init_time": "2020-08-18T00:00:00"
+    },
+    {
+      "case_id": "2021-01-15",
+      "init_time": "2021-01-15T00:00:00"
+    },
+    {
+      "case_id": "2021-09-14",
+      "init_time": "2021-09-14T00:00:00"
+    }
+  ],
+  "selected_sources": [
+    {
+      "gamma": null,
+      "run_id": "original",
+      "source": "original",
+      "variant": "original"
+    },
+    {
+      "gamma": 0.005,
+      "run_id": "swap_gamma_0p005",
+      "source": "swap,gamma=0.005",
+      "variant": "swap"
+    },
+    {
+      "gamma": 0.01,
+      "run_id": "swap_gamma_0p01",
+      "source": "swap,gamma=0.01",
+      "variant": "swap"
+    },
+    {
+      "gamma": 0.05,
+      "run_id": "swap_gamma_0p05",
+      "source": "swap,gamma=0.05",
+      "variant": "swap"
+    }
+  ],
+  "source_run_dir": "/net/libre/camelot/chaopeng.ji/MyModel/evaluation/sae_onset_feature_swap/lead1_from-non-blocking_amplify-red10_zero-blue10_region_nosplit_lifecycle",
+  "status": "incomplete",
+  "unit_basis": {
+    "pressure": "Pressure levels encoded in the existing variable names and exporter.",
+    "temperature": "Required future export of the packed WeatherBench2 temperature state in its stored SI unit.",
+    "u": "dynamics_6hourly.nc variable attributes and export_sae_dynamics_6hourly.py.",
+    "v": "dynamics_6hourly.nc variable attributes and export_sae_dynamics_6hourly.py."
+  },
+  "unit_overrides": {
+    "pressure": "hPa",
+    "temperature": "K",
+    "u": "m s-1",
+    "v": "m s-1"
+  }
+}

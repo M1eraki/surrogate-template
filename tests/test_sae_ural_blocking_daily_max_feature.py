@@ -28,6 +28,45 @@ def test_default_sae_checkpoint_is_best_checkpoint():
     assert SAE_PATH.name == "sae_best.pt"
 
 
+def test_zero_markers_are_off_by_default():
+    assert build_parser().parse_args([]).zero_markers is False
+    assert build_parser().parse_args(["--zero-markers"]).zero_markers
+
+
+def test_draw_contour_panel_leaves_zero_activation_blank():
+    subplot_kw = (
+        {"projection": ural.ccrs.PlateCarree()} if ural.HAS_CARTOPY else {}
+    )
+    figure, axis = ural.plt.subplots(subplot_kw=subplot_kw)
+    longitude = np.linspace(-180.0, 180.0, 8)
+    latitude = np.linspace(-80.0, 80.0, 6)
+    field = np.ones((6, 8))
+    field[:3] = 0.0
+    recorded = {}
+    original = axis.contourf
+
+    def _recording(*args, **kwargs):
+        recorded["field"] = np.asarray(args[2])
+        return original(*args, **kwargs)
+
+    axis.contourf = _recording
+
+    ural._draw_contour_panel(
+        axis, field, longitude, latitude, "Greens",
+        ural.Normalize(vmin=0.0, vmax=1.0), 10, ural.GLOBAL_EXTENT,
+        np.array([-90.0, 0.0, 90.0]), np.array([-30.0, 0.0, 30.0]),
+        True, True, blank_zero=True,
+    )
+
+    assert np.isnan(recorded["field"][:3]).all()
+    assert np.isfinite(recorded["field"][3:]).all()
+    assert not [
+        item for item in axis.collections
+        if item.get_gid() == "zero_activation"
+    ]
+    ural.plt.close(figure)
+
+
 def test_feature_cmap_and_global_flag_defaults():
     args = build_parser().parse_args([])
 
@@ -357,7 +396,9 @@ def test_map_argument_defaults_match_requested_ural_domain():
     assert args.z500_map_lon_max == 140.0
     assert args.z500_map_lat_min == 20.0
     assert args.z500_map_lat_max == 90.0
-    assert args.z500_cmap == "RdBu_r"
+    assert args.z500_cmap is None
+    assert ural.default_z500_cmap("raw") == "viridis"
+    assert ural.default_z500_cmap("anomaly") == "RdBu_r"
     assert args.z500_field == "raw"
     assert args.display_interpolation_factor == 2
     assert args.contour_levels == 24
@@ -476,6 +517,57 @@ def test_lead_output_path_names_init_date_and_leads(monkeypatch, tmp_path):
     assert ural._lead_output_path(event, 7, True).name.endswith(
         "_z500_u850_global.png"
     )
+    assert ural._lead_output_path(event, [1, 3, 5, 7], u850=False).name == (
+        "event_06_20201127_forecast_lead1-3-5-7d_max_feature_z500.png"
+    )
+
+
+def test_lead_days_and_u850_arguments():
+    args = build_parser().parse_args(
+        ["--lead-days", "1", "3", "5", "7", "--no-lead-u850"],
+    )
+
+    assert args.lead_days == [1, 3, 5, 7]
+    assert args.lead_u850 is False
+    assert build_parser().parse_args([]).lead_days is None
+    assert build_parser().parse_args([]).lead_u850 is True
+
+
+def test_plot_forecast_leads_without_u850_labels_chosen_leads(tmp_path):
+    rng = np.random.default_rng(seed=19921225)
+    shape = (2, 64, 32)
+    event = pd.Series({
+        "event_id": 6, "start_date": pd.Timestamp("2020-11-27"),
+    })
+    fields = {
+        "z500_forecast": 5500.0 + 100.0 * rng.normal(size=shape),
+        "z500_truth": 5520.0 + 100.0 * rng.normal(size=shape),
+    }
+    empty = (np.asarray([]), np.asarray([]))
+    args = build_parser().parse_args([])
+
+    figure = ural._plot_forecast_leads(
+        event,
+        ural.lead_valid_times("2020-11-27", 3)[[1, 3]],
+        rng.random(shape),
+        [empty, empty],
+        fields,
+        np.linspace(0.0, 360.0, 64, endpoint=False),
+        np.linspace(-87.1875, 87.1875, 32),
+        (0.0, 140.0, 20.0, 90.0),
+        args,
+        tmp_path / "leads.png",
+        [1, 3],
+    )
+
+    bars = figure.axes[6:]
+    assert [bar._colorbar.cmap.name for bar in bars] == [
+        args.feature_cmap, "viridis",
+    ]
+    assert figure.axes[0].get_title() == "Lead 1 d (11-28)"
+    assert figure.axes[1].get_title() == "Lead 3 d (11-30)"
+    assert "U850" not in figure._suptitle.get_text()
+    ural.plt.close(figure)
 
 
 def test_plot_forecast_leads_draws_z500_and_u850_rows(tmp_path):
@@ -510,7 +602,7 @@ def test_plot_forecast_leads_draws_z500_and_u850_rows(tmp_path):
 
     maps, bars = figure.axes[:10], figure.axes[10:]
     assert [bar._colorbar.cmap.name for bar in bars] == [
-        args.feature_cmap, args.z500_cmap, "PuOr_r",
+        args.feature_cmap, "viridis", "PuOr_r",
     ]
     assert bars[2]._colorbar.norm.vcenter == 0.0
     assert bars[2]._colorbar.norm.vmin == -bars[2]._colorbar.norm.vmax

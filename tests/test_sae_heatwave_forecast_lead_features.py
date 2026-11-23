@@ -102,6 +102,49 @@ class TestForecastLeadUnittest:
         assert args.z500_contour_levels == 13
         assert args.contour_levels == 24
 
+    def test_feature_rows_default_to_ranks_one_and_two(self) -> None:
+        r'''By default the first two feature ranks get a row each.'''
+        args = leads.build_parser().parse_args([])
+
+        ranks = leads.feature_ranks(args.feature_rank, args.n_feature_rows)
+
+        assert ranks == [1, 2]
+        assert leads.bar_groups(len(ranks)) == [
+            (0, 0), (1, 1), (2, 3), (4, 5),
+        ]
+        assert leads.feature_description(ranks) == (
+            "rank 1 and 2 SAE features"
+        )
+
+    def test_selected_leads_default_and_explicit(self) -> None:
+        r'''Without --lead-days all days 0..max; otherwise the sorted set.'''
+        assert leads.selected_leads(None, 3) == [0, 1, 2, 3]
+        assert leads.selected_leads([7, 1, 5, 3, 1], 7) == [1, 3, 5, 7]
+
+    def test_parser_accepts_lead_days(self) -> None:
+        r'''--lead-days takes a list of whole days; default is None.'''
+        parser = leads.build_parser()
+
+        assert parser.parse_args([]).lead_days is None
+        assert parser.parse_args(
+            ["--lead-days", "1", "3", "5", "7"],
+        ).lead_days == [1, 3, 5, 7]
+
+    def test_output_path_names_selected_leads(
+            self,
+            tmp_path: pathlib.Path,
+    ) -> None:
+        r'''Selected leads are listed in the file name.'''
+        event = pd.Series({
+            "event_id": 2, "start_date": pd.Timestamp("2020-07-27"),
+        })
+
+        path = leads._output_path(event, [1, 3, 5, 7], False, tmp_path)
+
+        assert path.name == (
+            "event_02_20200727_forecast_lead1-3-5-7d_feature_t2m_z500.png"
+        )
+
     def test_selection_suffix_keeps_default_name(self) -> None:
         r'''Only non-default selections add a suffix.'''
         assert leads.selection_suffix("daily", 1) == ""
@@ -205,6 +248,49 @@ class TestForecastLeadFunctional:
         assert (tmp_path / "leads.png").exists()
         plt.close(figure)
 
+    def test_plot_leads_draws_one_row_per_feature_rank(
+            self,
+            tmp_path: pathlib.Path,
+    ) -> None:
+        r'''Ranks 1 and 2 get a row, a colour bar and feature labels.'''
+        rng = np.random.default_rng(seed=19921225)
+        shape = (2, 64, 32)
+        fields = {
+            "t2m_forecast": 20.0 + rng.normal(size=shape),
+            "t2m_truth": 22.0 + rng.normal(size=shape),
+            "z500_forecast": 5600.0 + 50.0 * rng.normal(size=shape),
+            "z500_truth": 5650.0 + 50.0 * rng.normal(size=shape),
+        }
+        args = leads.build_parser().parse_args([])
+        event = pd.Series({
+            "event_id": 1, "start_date": pd.Timestamp("2020-07-05"),
+        })
+        empty = (np.asarray([]), np.asarray([]))
+
+        figure = leads._plot_leads(
+            event, [0, 1],
+            np.asarray(["2020-07-05", "2020-07-06"], dtype="datetime64[ns]"),
+            rng.random((2,) + shape), [[empty, empty], [empty, empty]],
+            fields,
+            np.linspace(0.0, 360.0, 64, endpoint=False),
+            np.linspace(-87.1875, 87.1875, 32),
+            (-10.0, 60.0, 30.0, 70.0), args, tmp_path / "leads.png",
+            feature_ids=[[6242, 6242], [4208, 923]],
+        )
+
+        bars = figure.axes[12:]
+        assert [bar.yaxis.label.get_text() for bar in bars] == [
+            "SAE activation", "SAE activation", "T2m [$^\\circ$C]",
+            "Z500 [m]",
+        ]
+        labels = [
+            [text.get_text() for text in figure.axes[index].texts]
+            for index in (0, 3)
+        ]
+        assert labels == [["#6242", "SAE rank 1"], ["#923"]]
+        assert "rank 1 and 2 SAE features" in figure._suptitle.get_text()
+        plt.close(figure)
+
 
 # -----------------------------------------------------------
 # Error tests
@@ -217,6 +303,18 @@ class TestForecastLeadErrors:
         r'''A 5 h step never lands on a whole day.'''
         with pytest.raises(ValueError, match="divide 24"):
             leads.lead_steps(7, 5)
+
+    def test_validate_plot_args_rejects_zero_feature_rows(self) -> None:
+        r'''--n-feature-rows below 1 raises ValueError.'''
+        args = leads.build_parser().parse_args(["--n-feature-rows", "0"])
+
+        with pytest.raises(ValueError, match="n-feature-rows"):
+            leads.validate_plot_args(args)
+
+    def test_selected_leads_reject_negative_days(self) -> None:
+        r'''A negative lead day raises ValueError.'''
+        with pytest.raises(ValueError, match="negative"):
+            leads.selected_leads([-1, 3], 7)
 
     def test_packed_field_unknown_level_raises(self) -> None:
         r'''A missing pressure level raises KeyError.'''

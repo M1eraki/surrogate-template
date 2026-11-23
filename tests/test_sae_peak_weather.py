@@ -78,6 +78,25 @@ def test_select_separated_peaks_is_descending_and_24_hours_apart():
     assert scores[selected].tolist() == [11.0, 10.0]
 
 
+def test_temporal_peak_scores_supports_max_and_sum_modes():
+    activations = np.zeros((2, 512), dtype=np.float32)
+    activations[0, :2] = [4.0, 3.0]
+    activations[1, :3] = [3.0, 3.0, 3.0]
+
+    maximum = peak_weather._temporal_peak_scores(activations, "max")
+    cumulative = peak_weather._temporal_peak_scores(activations, "sum")
+
+    np.testing.assert_array_equal(maximum, [4.0, 3.0])
+    np.testing.assert_array_equal(cumulative, [7.0, 9.0])
+
+
+def test_temporal_peak_scores_rejects_unknown_mode():
+    activations = np.zeros((1, 512), dtype=np.float32)
+
+    with pytest.raises(ValueError, match="PEAK_SELECTION_MODE"):
+        peak_weather._temporal_peak_scores(activations, "median")
+
+
 def test_tokens_to_model_grid_repeats_each_patch_two_by_two():
     tokens = np.arange(512, dtype=np.float32)
 

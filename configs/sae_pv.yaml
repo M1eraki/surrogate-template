@@ -1,0 +1,116 @@
+version: 1
+output_root: /cerea_raid/users/chaopeng.ji/workspace/GenWeaModel/MyModel/outputs/sae_pv
+expected_step_hours: 6
+min_common_area_fraction: 0.8
+
+theta:
+  mode: auto
+  candidates_k: [315, 320, 325, 330, 335, 340, 345, 350]
+  valid_pressure_range_pa: [15000, 50000]
+  limited_score_threshold: 0.7
+
+analysis_box: [0, 60, 50, 75]
+map_extent: [-80, 100, 25, 85]
+plot_leads_hours: [24, 72, 120, 168]
+
+# These are the existing top-10, lead-1, regional, no-split lifecycle runs.
+# Their current dynamics files are mapped exactly as stored.  They contain
+# only U/V/Z at 300 and 500 hPa, so inspection must report that temperature
+# and at least one further common pressure level are missing for Ertel PV.
+experiments:
+  blocking:
+    experiment: blocking suppression
+    run_dir: /cerea_raid/users/chaopeng.ji/workspace/GenWeaModel/MyModel/evaluation/sae_onset_feature_swap/lead1_from-blocking-day-minus1_amplify-blue10_zero-red10_region_nosplit_lifecycle
+    run_parameters: /cerea_raid/users/chaopeng.ji/workspace/GenWeaModel/MyModel/evaluation/sae_onset_feature_swap/lead1_from-blocking-day-minus1_amplify-blue10_zero-red10_region_nosplit_lifecycle/run_parameters.json
+    blocking_diagnostics: /cerea_raid/users/chaopeng.ji/workspace/GenWeaModel/MyModel/evaluation/sae_onset_feature_swap/lead1_from-blocking-day-minus1_amplify-blue10_zero-red10_region_nosplit_lifecycle/lead_diagnostics.csv
+    input:
+      path: /cerea_raid/users/chaopeng.ji/workspace/GenWeaModel/MyModel/evaluation/sae_onset_feature_swap/lead1_from-blocking-day-minus1_amplify-blue10_zero-red10_region_nosplit_lifecycle/sae_dynamics/dynamics_6hourly.nc
+      layout: split_levels
+      variables:
+        temperature: {}
+        u: {300: u300, 500: u500}
+        v: {300: v300, 500: v500}
+      coordinates:
+        case: init
+        source: source
+        time: valid_time
+        lead_time: lead_hours
+        pressure: pressure
+        latitude: latitude
+        longitude: longitude
+      units:
+        temperature: K
+        u: m s-1
+        v: m s-1
+        pressure: hPa
+      unit_basis:
+        temperature: Required future export of the packed WeatherBench2 temperature state in its stored SI unit.
+        u: dynamics_6hourly.nc variable attributes and export_sae_dynamics_6hourly.py.
+        v: dynamics_6hourly.nc variable attributes and export_sae_dynamics_6hourly.py.
+        pressure: Pressure levels encoded in the existing variable names and exporter.
+    cases:
+      - {case_id: '2020-01-17', init_time: '2020-01-17T00:00:00'}
+      - {case_id: '2020-06-10', init_time: '2020-06-10T00:00:00'}
+      - {case_id: '2020-09-25', init_time: '2020-09-25T00:00:00'}
+      - {case_id: '2021-03-17', init_time: '2021-03-17T00:00:00'}
+      - {case_id: '2021-05-29', init_time: '2021-05-29T00:00:00'}
+      - {case_id: '2021-06-16', init_time: '2021-06-16T00:00:00'}
+      - {case_id: '2021-06-30', init_time: '2021-06-30T00:00:00'}
+      - {case_id: '2021-08-25', init_time: '2021-08-25T00:00:00'}
+    control: {source: original, run_id: original, variant: original, gamma: null}
+    steered:
+      - {source: 'swap,gamma=0.01', run_id: swap_gamma_0p01, variant: swap, gamma: 0.01}
+      - {source: 'swap,gamma=0.05', run_id: swap_gamma_0p05, variant: swap, gamma: 0.05}
+      - {source: 'swap,gamma=0.1', run_id: swap_gamma_0p1, variant: swap, gamma: 0.1}
+
+  non_blocking:
+    experiment: blocking induction
+    run_dir: /cerea_raid/users/chaopeng.ji/workspace/GenWeaModel/MyModel/evaluation/sae_onset_feature_swap/lead1_from-non-blocking_amplify-red10_zero-blue10_region_nosplit_lifecycle
+    run_parameters: /cerea_raid/users/chaopeng.ji/workspace/GenWeaModel/MyModel/evaluation/sae_onset_feature_swap/lead1_from-non-blocking_amplify-red10_zero-blue10_region_nosplit_lifecycle/run_parameters.json
+    blocking_diagnostics: /cerea_raid/users/chaopeng.ji/workspace/GenWeaModel/MyModel/evaluation/sae_onset_feature_swap/lead1_from-non-blocking_amplify-red10_zero-blue10_region_nosplit_lifecycle/lead_diagnostics.csv
+    input:
+      path: /cerea_raid/users/chaopeng.ji/workspace/GenWeaModel/MyModel/evaluation/sae_onset_feature_swap/lead1_from-non-blocking_amplify-red10_zero-blue10_region_nosplit_lifecycle/sae_dynamics/dynamics_6hourly.nc
+      layout: split_levels
+      variables:
+        temperature: {}
+        u: {300: u300, 500: u500}
+        v: {300: v300, 500: v500}
+      coordinates:
+        case: init
+        source: source
+        time: valid_time
+        lead_time: lead_hours
+        pressure: pressure
+        latitude: latitude
+        longitude: longitude
+      units:
+        temperature: K
+        u: m s-1
+        v: m s-1
+        pressure: hPa
+      unit_basis:
+        temperature: Required future export of the packed WeatherBench2 temperature state in its stored SI unit.
+        u: dynamics_6hourly.nc variable attributes and export_sae_dynamics_6hourly.py.
+        v: dynamics_6hourly.nc variable attributes and export_sae_dynamics_6hourly.py.
+        pressure: Pressure levels encoded in the existing variable names and exporter.
+    cases:
+      - {case_id: '2020-03-10', init_time: '2020-03-10T00:00:00'}
+      - {case_id: '2020-05-15', init_time: '2020-05-15T00:00:00'}
+      - {case_id: '2020-08-18', init_time: '2020-08-18T00:00:00'}
+      - {case_id: '2021-01-15', init_time: '2021-01-15T00:00:00'}
+      - {case_id: '2021-09-14', init_time: '2021-09-14T00:00:00'}
+    control: {source: original, run_id: original, variant: original, gamma: null}
+    steered:
+      - {source: 'swap,gamma=0.005', run_id: swap_gamma_0p005, variant: swap, gamma: 0.005}
+      - {source: 'swap,gamma=0.01', run_id: swap_gamma_0p01, variant: swap, gamma: 0.01}
+      - {source: 'swap,gamma=0.05', run_id: swap_gamma_0p05, variant: swap, gamma: 0.05}
+
+minimal_required_export:
+  filename: pv_multilevel_6hourly.nc
+  dimensions: [init, source, time, pressure, latitude, longitude]
+  variables:
+    temperature: {units: K}
+    u: {units: m s-1}
+    v: {units: m s-1}
+  pressure_levels_hpa: [50, 100, 150, 200, 250, 300, 400, 500, 600, 700, 850, 925, 1000]
+  provenance_requirement: Each source must be exported from its own 6-hourly rollout states; ERA5 temperature cannot be combined with Original or Steered winds.

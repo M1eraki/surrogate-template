@@ -8,6 +8,7 @@ evaluation/sae/feature_modification_heatwave.py.
 
 # System modules
 import pathlib
+from types import SimpleNamespace
 
 # External modules
 import numpy as np
@@ -28,6 +29,7 @@ INIT_TIMES = pd.date_range("2020-07-05", periods=2, freq="6h")
 LEAD_HOURS = np.array([6.0, 12.0, 18.0, 24.0])
 LONGITUDE = np.arange(0.0, 360.0, 45.0)
 LATITUDE = np.array([-45.0, 0.0, 45.0, 60.0])
+SUMMARY_FEATURES = [7652, 3270, 3495, 6242, 4208]
 
 
 # -----------------------------------------------------------
@@ -123,6 +125,44 @@ def _create_analysis(path: pathlib.Path) -> pathlib.Path:
     )
     dataset.to_zarr(path, mode="w", consolidated=True)
     return path
+
+
+def _write_blocking_summary_inputs(
+        root: pathlib.Path,
+        event_id: int = 1,
+) -> None:
+    r'''Write five comparable per-feature BINX CSV pairs.'''
+    dates = pd.date_range("2020-05-24", periods=4, freq="D")
+    sources = ["-0.5", "0", "0.5", "ERA5"]
+    for rank, feature in enumerate(SUMMARY_FEATURES):
+        directory = root / f"event_{event_id:02d}_feature_{feature}"
+        directory.mkdir(parents=True)
+        rows = []
+        for source_index, source in enumerate(sources):
+            for lead_days, date in enumerate(dates):
+                rows.append({
+                    "source": source,
+                    "date": date,
+                    "lead_days": lead_days,
+                    "binx": (
+                        0.1 * lead_days + 0.01 * rank
+                        + 0.02 * source_index
+                    ),
+                })
+        pd.DataFrame(rows).to_csv(directory / "binx.csv", index=False)
+        pd.DataFrame({
+            "gamma": [-0.5, 0.0, 0.5],
+            "lead_3d": [
+                -0.02 - 0.01 * rank, 0.0, 0.03 + 0.01 * rank,
+            ],
+            "lead_5d": [
+                -0.04 - 0.01 * rank, 0.0, 0.05 + 0.01 * rank,
+            ],
+            "lead_8d": [
+                -0.06 - 0.01 * rank, 0.0, 0.07 + 0.01 * rank,
+            ],
+            "window_mean": [-0.03, 0.0, 0.04],
+        }).to_csv(directory / "binx_response.csv", index=False)
 
 
 def _make_cfg(store_path: pathlib.Path) -> object:
@@ -225,6 +265,88 @@ class TestFeatureModificationFunctional:
 
         assert check["identical"].tolist() == [False, True]
         assert not (tmp_path / "out/feature_1838/regional_t2m.png").exists()
+
+    def test_blocking_summary_writes_two_300dpi_pngs(
+            self,
+            tmp_path: pathlib.Path,
+            monkeypatch: pytest.MonkeyPatch,
+    ) -> None:
+        r'''Five ranked features form two shared-axis 2-by-3 PNGs.'''
+        fmb = pytest.importorskip(
+            "evaluation.sae.feature_modification_blocking"
+        )
+        pil_image = pytest.importorskip("PIL.Image")
+        _write_blocking_summary_inputs(tmp_path)
+        captured = []
+        original_close = fmb.plt.close
+
+        def capture_close(figure):
+            data_axes = list(figure.axes[:5])
+            captured.append({
+                "titles": [
+                    axis.get_title(loc="left") for axis in figure.axes
+                ],
+                "off": sum(not axis.axison for axis in figure.axes),
+                "legends": sum(
+                    axis.get_legend() is not None for axis in figure.axes
+                ),
+                "xlims": [axis.get_xlim() for axis in data_axes],
+                "ylims": [axis.get_ylim() for axis in data_axes],
+            })
+            original_close(figure)
+
+        monkeypatch.setattr(fmb.plt, "close", capture_close)
+        outputs = fmb.plot_summary_figures(
+            tmp_path, 1, SUMMARY_FEATURES, threshold=0.5,
+        )
+
+        expected_titles = [
+            "(a) Feature #7652", "(b) Feature #3270",
+            "(c) Feature #3495", "(d) Feature #6242",
+            "(e) Feature #4208", "",
+        ]
+        assert [path.name for path in outputs] == [
+            "binx_timeseries_top5.png", "binx_response_top5.png",
+        ]
+        assert all(path.is_file() for path in outputs)
+        assert len(captured) == 2
+        for metadata in captured:
+            assert metadata["titles"] == expected_titles
+            assert metadata["off"] == 1
+            assert metadata["legends"] == 1
+            assert len(set(metadata["xlims"])) == 1
+            assert len(set(metadata["ylims"])) == 1
+        for path in outputs:
+            with pil_image.open(path) as image:
+                assert image.info["dpi"][0] == pytest.approx(300, abs=1)
+
+    def test_blocking_summary_only_bypasses_forecast_paths(
+            self,
+            tmp_path: pathlib.Path,
+            monkeypatch: pytest.MonkeyPatch,
+    ) -> None:
+        r'''Summary-only reads CSVs without forecast or BINX computation.'''
+        fmb = pytest.importorskip(
+            "evaluation.sae.feature_modification_blocking"
+        )
+        _write_blocking_summary_inputs(tmp_path)
+
+        def forbidden(*args, **kwargs):
+            raise AssertionError("summary-only opened a forecast path")
+
+        monkeypatch.setattr(fmb, "_check_gamma_zero", forbidden)
+        monkeypatch.setattr(fmb, "_forecast_daily_z500", forbidden)
+        monkeypatch.setattr(fmb.binx, "open_dataset", forbidden)
+        outputs = fmb.main([
+            "--summary-only",
+            "--event-id", "1",
+            "--summary-features", *map(str, SUMMARY_FEATURES),
+            "--output-dir", str(tmp_path),
+        ])
+
+        assert [path.name for path in outputs] == [
+            "binx_timeseries_top5.png", "binx_response_top5.png",
+        ]
 
     def test_build_substitution_passes_feature_and_gamma(
             self,
@@ -432,16 +554,249 @@ class TestFeatureModificationUnittest:
         )
         assert table["lead_days"].max() == 3
 
-    def test_blocking_map_dates_follow_stride(self) -> None:
-        r'''Map columns start at the event start and keep every n-th.'''
+    def test_load_blocking_summary_tables_preserves_rank_order(
+            self,
+            tmp_path: pathlib.Path,
+    ) -> None:
+        r'''Summary inputs retain the requested feature-rank order.'''
         fmb = pytest.importorskip(
             "evaluation.sae.feature_modification_blocking"
         )
-        dates = pd.date_range("2020-09-25", periods=11)
+        _write_blocking_summary_inputs(tmp_path)
 
-        shown = fmb.map_dates(dates, 2, 4)
+        series, responses, start = fmb.load_summary_tables(
+            tmp_path, 1, SUMMARY_FEATURES,
+        )
 
-        assert list(shown) == list(dates[[0, 2, 4, 6]])
+        assert list(series) == SUMMARY_FEATURES
+        assert list(responses) == SUMMARY_FEATURES
+        assert start == pd.Timestamp("2020-05-24")
+        assert series[7652]["source"].iloc[0] == "-0.5"
+
+    def test_blocking_map_lead_dates_follow_start(self) -> None:
+        r'''Map columns are the start plus each lead, in lead order.'''
+        fmb = pytest.importorskip(
+            "evaluation.sae.feature_modification_blocking"
+        )
+        start = pd.Timestamp("2020-06-06")
+
+        shown = fmb.map_lead_dates(start, [1, 2, 7])
+
+        assert list(shown) == list(
+            pd.to_datetime(["2020-06-07", "2020-06-08", "2020-06-13"])
+        )
+
+    def test_blocking_map_column_titles_give_lead(self) -> None:
+        r'''Column titles read MM-DD (+N d) with N the lead in days.'''
+        fmb = pytest.importorskip(
+            "evaluation.sae.feature_modification_blocking"
+        )
+        start = pd.Timestamp("2020-06-06")
+
+        titles = fmb._map_column_titles(
+            fmb.map_lead_dates(start, [1, 7]), start,
+        )
+
+        assert titles == ["06-07 (+1 d)", "06-13 (+7 d)"]
+
+    def test_blocking_defaults_read_m8192_k128_sweep(self) -> None:
+        r'''Default stores and outputs belong to the m8192_k128 SAE.'''
+        fmb = pytest.importorskip(
+            "evaluation.sae.feature_modification_blocking"
+        )
+
+        args = fmb.build_parser().parse_args([])
+
+        assert "_sae_l7_m8192_k128_modify_" in args.store_template
+        assert pathlib.Path(args.output_dir).name == (
+            "sae_feature_modification_blocking_m8192_k128"
+        )
+        assert args.regional_anomaly and args.global_anomaly
+        assert args.map_lead_days == [1, 2, 3, 4, 5, 6, 7]
+        assert args.clim_path.name == "clim_data_same_arch.zarr"
+
+    def test_blocking_z500_anomaly_subtracts_day_of_year_mean(
+            self,
+    ) -> None:
+        r'''The anomaly removes the climatology of each date's day.'''
+        fmb = pytest.importorskip(
+            "evaluation.sae.feature_modification_blocking"
+        )
+        dates = pd.date_range("2020-05-25", periods=2, freq="D")
+        grid = {"latitude": [-45.0, 45.0], "longitude": [0.0, 90.0, 180.0]}
+        days = np.arange(1, 367)
+        climatology = xr.DataArray(
+            np.broadcast_to(days[:, None, None], (366, 2, 3)),
+            dims=("dayofyear", "latitude", "longitude"),
+            coords={"dayofyear": days, **grid},
+        ).astype(np.float32)
+        daily = xr.DataArray(
+            np.full((2, 2, 3), 5500.0, dtype=np.float32),
+            dims=("time", "latitude", "longitude"),
+            coords={"time": dates, **grid},
+        )
+
+        anomaly = fmb.z500_anomaly(daily, climatology)
+
+        assert anomaly.dims == daily.dims
+        np.testing.assert_allclose(
+            anomaly.values[:, 1, 2], 5500.0 - dates.dayofyear.to_numpy(),
+        )
+
+    def test_blocking_anomaly_levels_are_symmetric_steps(self) -> None:
+        r'''Anomaly levels are symmetric 40 gpm steps around zero.'''
+        fmb = pytest.importorskip(
+            "evaluation.sae.feature_modification_blocking"
+        )
+        rows = {
+            "ERA5": np.array([[-130.0, 10.0]]),
+            "γ = 0": np.array([[50.0, np.nan]]),
+        }
+
+        levels = fmb._anomaly_levels(rows)
+
+        np.testing.assert_allclose(levels, -levels[::-1])
+        np.testing.assert_allclose(np.diff(levels), fmb.Z500_LEVEL_STEP)
+        assert levels[-1] == pytest.approx(160.0)
+
+    def test_blocking_z500_layout_keeps_map_aspect(self) -> None:
+        r'''Z500 panels keep the map aspect and the inch margins.'''
+        fmb = pytest.importorskip(
+            "evaluation.sae.feature_modification_blocking"
+        )
+        ns = SimpleNamespace(
+            z500_map_lon_min=0.0, z500_map_lon_max=140.0,
+            z500_map_lat_min=20.0, z500_map_lat_max=90.0,
+        )
+
+        (width, height), spacing = fmb._z500_figure_layout(8, 6, ns)
+
+        panel_width = (
+            (spacing["right"] - spacing["left"]) * width
+            / (6 + 5 * spacing["wspace"])
+        )
+        panel_height = (
+            (spacing["top"] - spacing["bottom"]) * height
+            / (8 + 7 * spacing["hspace"])
+        )
+        assert panel_width == pytest.approx(fmb.Z500_PANEL_WIDTH_IN)
+        assert panel_height == pytest.approx(0.5 * panel_width)
+        assert (1.0 - spacing["top"]) * height == pytest.approx(
+            fmb.Z500_TOP_IN
+        )
+
+    def test_blocking_difference_levels_are_round_and_symmetric(
+            self,
+    ) -> None:
+        r'''Difference levels are even, symmetric and leave outliers out.'''
+        fmb = pytest.importorskip(
+            "evaluation.sae.feature_modification_blocking"
+        )
+        rng = np.random.default_rng(seed=19921225)
+        values = rng.normal(scale=10.0, size=400).astype(np.float32)
+        values[0] = 1000.0
+        rows = {"γ = 0.5": values, "γ = -0.5": np.array([np.nan])}
+
+        levels = fmb._difference_levels(rows)
+
+        np.testing.assert_allclose(levels, -levels[::-1], atol=1e-9)
+        np.testing.assert_allclose(np.diff(levels), levels[1] - levels[0])
+        assert np.isclose(levels, 0.0).any()
+        assert levels[-1] >= np.percentile(
+            np.abs(values), fmb.Z500_DIFFERENCE_PERCENTILE,
+        )
+        assert levels[-1] < 1000.0
+
+    def test_blocking_column_colorbar_layout_uses_bottom_margin(
+            self,
+    ) -> None:
+        r'''Column bars take the bottom margin and wider map gaps.'''
+        fmb = pytest.importorskip(
+            "evaluation.sae.feature_modification_blocking"
+        )
+        ns = SimpleNamespace(
+            z500_map_lon_min=0.0, z500_map_lon_max=140.0,
+            z500_map_lat_min=20.0, z500_map_lat_max=90.0,
+        )
+
+        (width, height), spacing = fmb._z500_figure_layout(
+            6, 6, ns, column_colorbars=True,
+        )
+
+        assert spacing["bottom"] * height == pytest.approx(
+            fmb.Z500_COLUMN_BAR_BOTTOM_IN
+        )
+        assert (1.0 - spacing["right"]) * width == pytest.approx(
+            fmb.Z500_COLUMN_BAR_RIGHT_IN
+        )
+        panel_width = (
+            (spacing["right"] - spacing["left"]) * width
+            / (6 + 5 * spacing["wspace"])
+        )
+        assert panel_width == pytest.approx(fmb.Z500_PANEL_WIDTH_IN)
+        assert spacing["wspace"] * panel_width == pytest.approx(
+            fmb.Z500_COLUMN_BAR_WSPACE_IN
+        )
+        assert spacing["hspace"] * 0.5 * panel_width == pytest.approx(
+            fmb.Z500_COLUMN_BAR_HSPACE_IN
+        )
+
+    @pytest.mark.parametrize(
+        ("bound", "tick"),
+        [(8.0, 5.0), (40.0, 25.0), (200.0, 100.0), (300.0, 200.0)],
+    )
+    def test_blocking_column_bar_ticks_stay_inside_bar(
+            self,
+            bound: float,
+            tick: float,
+    ) -> None:
+        r'''Bar ticks are -t, 0, t with t round and short of the end.'''
+        fmb = pytest.importorskip(
+            "evaluation.sae.feature_modification_blocking"
+        )
+
+        ticks = fmb._column_bar_ticks(bound)
+
+        np.testing.assert_allclose(ticks, [-tick, 0.0, tick])
+
+    def test_blocking_column_colorbars_span_their_column(self) -> None:
+        r'''Each column gets its own two-sided bar exactly as wide.'''
+        fmb = pytest.importorskip(
+            "evaluation.sae.feature_modification_blocking"
+        )
+        rng = np.random.default_rng(seed=19921225)
+        figure, axes = fmb.plt.subplots(1, 2, figsize=(6.0, 4.0))
+        figure.subplots_adjust(bottom=0.5)
+        meshes = []
+        for axis, scale in zip(axes, (1.0, 10.0)):
+            values = rng.normal(scale=scale, size=(4, 8))
+            meshes.append(axis.contourf(
+                values.astype(np.float32),
+                levels=fmb._difference_levels({"γ": values}),
+                extend="both",
+            ))
+
+        bars = fmb._add_column_colorbars(
+            figure, list(axes), meshes, (6.0, 4.0), "difference",
+        )
+
+        for axis, bar in zip(axes, bars):
+            map_box = axis.get_position()
+            bar_box = bar.ax.get_position(original=True)
+            assert bar.orientation == "horizontal"
+            assert bar.extend == "both"
+            assert bar_box.x0 == pytest.approx(map_box.x0)
+            assert bar_box.width == pytest.approx(map_box.width)
+            assert bar_box.y1 < map_box.y0
+            ticks = bar.get_ticks()
+            assert len(ticks) == 3
+            np.testing.assert_allclose(ticks, -ticks[::-1])
+            assert ticks[-1] < bar.vmax
+        assert bars[0].vmax < bars[1].vmax
+        assert fmb.Z500_COLORBAR_LABELS["difference"] in [
+            text.get_text() for text in figure.texts
+        ]
+        fmb.plt.close(figure)
 
     def test_blocking_check_only_uses_event_store(
             self,
@@ -538,14 +893,153 @@ class TestFeatureModificationErrors:
                 LONGITUDE, LATITUDE, (10.0, 20.0, 80.0, 85.0),
             )
 
-    def test_blocking_map_dates_non_positive_stride_raises(self) -> None:
-        r'''A zero stride raises ValueError.'''
+    def test_blocking_map_lead_dates_negative_lead_raises(self) -> None:
+        r'''A lead before the start raises ValueError.'''
         fmb = pytest.importorskip(
             "evaluation.sae.feature_modification_blocking"
         )
 
-        with pytest.raises(ValueError, match="positive"):
-            fmb.map_dates(pd.date_range("2020-09-25", periods=3), 0, 2)
+        with pytest.raises(ValueError, match="must not be negative"):
+            fmb.map_lead_dates(pd.Timestamp("2020-06-06"), [-1, 1])
+
+    def test_blocking_z500_anomaly_rejects_other_grid(self) -> None:
+        r'''A climatology on another grid raises instead of shrinking.'''
+        fmb = pytest.importorskip(
+            "evaluation.sae.feature_modification_blocking"
+        )
+        days = np.arange(1, 367)
+        climatology = xr.DataArray(
+            np.zeros((366, 2, 2), dtype=np.float32),
+            dims=("dayofyear", "latitude", "longitude"),
+            coords={
+                "dayofyear": days, "latitude": [-45.0, 45.0],
+                "longitude": [0.0, 90.0],
+            },
+        )
+        daily = xr.DataArray(
+            np.zeros((1, 2, 3), dtype=np.float32),
+            dims=("time", "latitude", "longitude"),
+            coords={
+                "time": pd.date_range("2020-05-25", periods=1),
+                "latitude": [-45.0, 45.0],
+                "longitude": [0.0, 90.0, 180.0],
+            },
+        )
+
+        with pytest.raises(ValueError, match="do not match"):
+            fmb.z500_anomaly(daily, climatology)
+
+    def test_blocking_summary_requires_five_distinct_features(
+            self,
+            tmp_path: pathlib.Path,
+    ) -> None:
+        r'''A five-panel summary needs five distinct feature IDs.'''
+        fmb = pytest.importorskip(
+            "evaluation.sae.feature_modification_blocking"
+        )
+
+        with pytest.raises(ValueError, match="exactly five distinct"):
+            fmb.load_summary_tables(tmp_path, 1, [1, 2, 3, 4, 4])
+
+    def test_blocking_summary_names_missing_feature_file(
+            self,
+            tmp_path: pathlib.Path,
+    ) -> None:
+        r'''A missing CSV error names its feature and filename.'''
+        fmb = pytest.importorskip(
+            "evaluation.sae.feature_modification_blocking"
+        )
+        _write_blocking_summary_inputs(tmp_path)
+        missing = (
+            tmp_path / "event_01_feature_3495" / "binx_response.csv"
+        )
+        missing.unlink()
+
+        with pytest.raises(FileNotFoundError, match="3495.*binx_response.csv"):
+            fmb.load_summary_tables(tmp_path, 1, SUMMARY_FEATURES)
+
+    def test_blocking_summary_rejects_different_time_keys(
+            self,
+            tmp_path: pathlib.Path,
+    ) -> None:
+        r'''Every feature must describe the same source/date/lead rows.'''
+        fmb = pytest.importorskip(
+            "evaluation.sae.feature_modification_blocking"
+        )
+        _write_blocking_summary_inputs(tmp_path)
+        path = tmp_path / "event_01_feature_3270" / "binx.csv"
+        table = pd.read_csv(path)
+        table.loc[0, "date"] = "2020-06-30"
+        table.to_csv(path, index=False)
+
+        with pytest.raises(ValueError, match="date/source/lead"):
+            fmb.load_summary_tables(tmp_path, 1, SUMMARY_FEATURES)
+
+    def test_blocking_summary_rejects_different_response_columns(
+            self,
+            tmp_path: pathlib.Path,
+    ) -> None:
+        r'''Every feature must expose the same lead-response columns.'''
+        fmb = pytest.importorskip(
+            "evaluation.sae.feature_modification_blocking"
+        )
+        _write_blocking_summary_inputs(tmp_path)
+        path = tmp_path / "event_01_feature_3270" / "binx_response.csv"
+        table = pd.read_csv(path).rename(columns={"lead_8d": "lead_9d"})
+        table.to_csv(path, index=False)
+
+        with pytest.raises(ValueError, match="response columns"):
+            fmb.load_summary_tables(tmp_path, 1, SUMMARY_FEATURES)
+
+    def test_blocking_summary_rejects_different_gammas(
+            self,
+            tmp_path: pathlib.Path,
+    ) -> None:
+        r'''Every feature must use the same gamma sweep.'''
+        fmb = pytest.importorskip(
+            "evaluation.sae.feature_modification_blocking"
+        )
+        _write_blocking_summary_inputs(tmp_path)
+        path = tmp_path / "event_01_feature_3270" / "binx_response.csv"
+        table = pd.read_csv(path)
+        table.loc[0, "gamma"] = -0.3
+        table.to_csv(path, index=False)
+
+        with pytest.raises(ValueError, match="gamma values"):
+            fmb.load_summary_tables(tmp_path, 1, SUMMARY_FEATURES)
+
+    def test_blocking_summary_reports_missing_required_column(
+            self,
+            tmp_path: pathlib.Path,
+    ) -> None:
+        r'''Malformed input reports the missing column and its file.'''
+        fmb = pytest.importorskip(
+            "evaluation.sae.feature_modification_blocking"
+        )
+        _write_blocking_summary_inputs(tmp_path)
+        path = tmp_path / "event_01_feature_3270" / "binx.csv"
+        pd.read_csv(path).drop(columns="binx").to_csv(path, index=False)
+
+        with pytest.raises(ValueError, match="binx.csv.*binx"):
+            fmb.load_summary_tables(tmp_path, 1, SUMMARY_FEATURES)
+
+    def test_blocking_summary_requires_lead_response_column(
+            self,
+            tmp_path: pathlib.Path,
+    ) -> None:
+        r'''A response table without lead diagnostics cannot be plotted.'''
+        fmb = pytest.importorskip(
+            "evaluation.sae.feature_modification_blocking"
+        )
+        _write_blocking_summary_inputs(tmp_path)
+        path = tmp_path / "event_01_feature_3270" / "binx_response.csv"
+        table = pd.read_csv(path)
+        table.drop(
+            columns=[name for name in table if name.startswith("lead_")]
+        ).to_csv(path, index=False)
+
+        with pytest.raises(ValueError, match="no lead response columns"):
+            fmb.load_summary_tables(tmp_path, 1, SUMMARY_FEATURES)
 
     def test_open_missing_store_raises(self, tmp_path: pathlib.Path) -> None:
         r'''A missing store raises FileNotFoundError.'''

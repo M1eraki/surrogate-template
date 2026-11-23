@@ -101,6 +101,24 @@ class TestPeakVariablesUnittest:
         assert peaks.choose_feature(scores, None, 1) == (1, 1)
         assert int(atlas["n_snapshots"]) == 3
 
+    def test_encode_statistics_can_sum_tokens_for_peak_selection(
+            self,
+    ) -> None:
+        r'''Sum mode scores each snapshot by all 512 token activations.'''
+        cache = np.zeros((2, 512, 1), dtype=np.float32)
+        cache[0, :2, 0] = [4.0, 3.0]
+        cache[1, :3, 0] = [3.0, 3.0, 3.0]
+        token_lon = np.repeat(5.625 + 11.25 * np.arange(32), 16)
+        token_lat = np.tile(-84.375 + 11.25 * np.arange(16), 32)
+
+        sums, _ = peaks.encode_statistics(
+            _IdentitySAEStub(1), cache, torch.device("cpu"), 2,
+            token_lon, token_lat, pathlib.Path("sae.pt"),
+            peak_selection_mode="sum",
+        )
+
+        np.testing.assert_allclose(sums[:, 0], [7.0, 9.0])
+
     def test_feature_scores_restore_the_module_setting(self) -> None:
         r'''Ranking by another score leaves RANK_BY unchanged.'''
         before = peaks.feature_maps.RANK_BY
@@ -149,13 +167,18 @@ class TestPeakVariablesUnittest:
         assert peaks.feature_label([7, 9]) == "Sum of #7 + #9"
 
     def test_parser_accepts_several_ranks(self) -> None:
-        r'''--feature-rank takes several values; default is [1].'''
+        r'''Ranks and the max/sum peak-selection switch are accepted.'''
         parser = peaks.build_parser()
 
-        assert parser.parse_args([]).feature_rank == [1]
+        defaults = parser.parse_args([])
+        assert defaults.feature_rank == [1]
+        assert defaults.peak_selection_mode == "max"
         assert parser.parse_args(
             ["--feature-rank", "1", "2"],
         ).feature_rank == [1, 2]
+        assert parser.parse_args(
+            ["--peak-selection-mode", "sum"],
+        ).peak_selection_mode == "sum"
 
     def test_choose_feature_by_index_or_rank(self) -> None:
         r'''An index reports its rank; a rank picks its feature.'''
@@ -163,6 +186,53 @@ class TestPeakVariablesUnittest:
 
         assert peaks.choose_feature(totals, None, 1) == (1, 1)
         assert peaks.choose_feature(totals, 2, 1) == (2, 2)
+
+    def test_dominant_features_take_the_largest_score(self) -> None:
+        r'''Every time's dominant feature is its argmax over features.'''
+        scores = np.array([[1.0, 4.0, 2.0], [7.0, 1.0, 3.0]])
+
+        np.testing.assert_array_equal(
+            peaks.dominant_features(scores), [1, 0],
+        )
+
+    def test_select_dominant_peaks_skips_non_dominant_times(self) -> None:
+        r'''A stronger peak where the feature is not dominant is skipped.'''
+        stamps = np.arange(
+            "2020-01-01T00", "2020-01-03T00", 6, dtype="datetime64[h]",
+        )
+        series = np.array([9.0, 1.0, 5.0, 2.0, 8.0, 3.0, 4.0, 0.5])
+        eligible = np.array([False, True, True, True, False, True, True,
+                             True])
+
+        chosen = peaks.select_dominant_peaks(
+            series, stamps, eligible, 2, 12,
+        )
+
+        np.testing.assert_array_equal(chosen, [2, 6])
+
+    def test_select_dominant_peaks_returns_fewer_when_exhausted(
+            self,
+    ) -> None:
+        r'''Too few separated dominant times give a shorter selection.'''
+        stamps = np.arange(
+            "2020-01-01T00", "2020-01-02T00", 6, dtype="datetime64[h]",
+        )
+
+        chosen = peaks.select_dominant_peaks(
+            np.array([4.0, 3.0, 2.0, 1.0]), stamps,
+            np.array([True, True, False, False]), 3, 48,
+        )
+
+        np.testing.assert_array_equal(chosen, [0])
+
+    def test_parser_requires_dominant_by_default(self) -> None:
+        r'''Dominance is required unless --no-require-dominant is given.'''
+        parser = peaks.build_parser()
+
+        assert parser.parse_args([]).require_dominant is True
+        assert parser.parse_args(
+            ["--no-require-dominant"],
+        ).require_dominant is False
 
 
 # -----------------------------------------------------------
@@ -232,3 +302,14 @@ class TestPeakVariablesErrors:
             peaks.choose_feature(totals, 3, 1)
         with pytest.raises(ValueError, match="--feature-rank"):
             peaks.choose_feature(totals, None, 4)
+
+    def test_select_dominant_peaks_rejects_no_dominant_time(self) -> None:
+        r'''A feature that never dominates raises ValueError.'''
+        stamps = np.arange(
+            "2020-01-01T00", "2020-01-02T00", 6, dtype="datetime64[h]",
+        )
+
+        with pytest.raises(ValueError, match="dominant feature at no"):
+            peaks.select_dominant_peaks(
+                np.ones(4), stamps, np.zeros(4, dtype=bool), 2, 6,
+            )
