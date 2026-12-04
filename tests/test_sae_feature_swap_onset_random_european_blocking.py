@@ -162,10 +162,12 @@ class TestRandomControlFunctional:
             "random01,gamma=1", "blocking_days_change"] == 0
         for name in ("lead_diagnostics.csv", "persistence.csv",
                      "random_comparison.csv", "modified_tokens.csv",
-                     "daily_z500.nc", "blocking_matrix.png",
+                     "daily_z500.nc", control.RANDOM_MATRIX_FILE,
                      "random_control_leads.png",
                      "random_control_summary.png"):
             assert (tmp_path / name).is_file()
+        # The selected swap's matrix is the onset swap's own.
+        assert not (tmp_path / "blocking_matrix.png").exists()
         parameters = json.loads(
             (tmp_path / "run_parameters.json").read_text(),
         )
@@ -298,7 +300,7 @@ class TestRandomControlUnittest:
         assert control._metrics_path(given) == pathlib.Path("other.npz")
 
     def test_run_tag_and_parser_defaults(self) -> None:
-        r'''The tag extends the onset swap's; ten groups within 10 %.'''
+        r'''The tag extends the onset swap's; ten groups within 15 %.'''
         args = control.build_parser().parse_args([
             "--lifecycle-dir", "run", "--n-random", "20",
             "--tolerance", "0.05",
@@ -310,8 +312,39 @@ class TestRandomControlUnittest:
         assert tag == ("lead1_from-non-blocking_amplify-red1_zero-blue1_"
                        "region_lifecycle_random20_tol5")
         defaults = control.build_parser().parse_args([])
-        assert (defaults.n_random, defaults.tolerance) == (10, 0.1)
+        assert (defaults.n_random, defaults.tolerance) == (10, 0.15)
         assert defaults.output_dir == control.OUTPUT_DIR
+        # --n-random is the control's own option, not the onset swap's
+        # count of gamma draws.
+        options = [option for action in control.build_parser()._actions
+                   for option in action.option_strings]
+        assert options.count("--n-random") == 1
+
+    def test_random_matrix_titles_and_columns(self) -> None:
+        r'''Panels read Random <k>, γ; one row per group while drawn.'''
+        before = control.fmod.MATRIX_COLUMNS
+
+        with control._matrix_columns(3):
+            inside = control.fmod.MATRIX_COLUMNS
+
+        assert control._random_title("random03", 0.04) == (
+            "Random 3, γ = 0.04")
+        assert control._random_title("other", 1.0) == "other, γ = 1"
+        assert inside == 3
+        assert control.fmod.MATRIX_COLUMNS == before
+
+    def test_silent_features_follow_the_onset_swap(self) -> None:
+        r'''Silent features go to gamma by default; --silent zero is tagged.'''
+        args = control.build_parser().parse_args(["--gammas", "0.04"])
+        firing = control.build_parser().parse_args(["--silent", "zero"])
+        roles = {"amplify": ("blue", [1]), "zero": ("red", [2])}
+
+        value = control.fswap.silent_activation(
+            args.gammas[0], args.silent, args.silent_value)
+
+        assert value == pytest.approx(0.04)
+        assert control._run_tag(firing, roles).endswith(
+            "_firingonly_random10_tol15")
 
 
 # -----------------------------------------------------------
@@ -328,10 +361,11 @@ class TestRandomControlErrors:
             (["--n-random", "0"], "n-random"),
             (["--tolerance", "1.5"], "tolerance"),
             (["--gammas", "-0.1"], "gammas"),
+            (["--random-gammas", "0.01", "0.1"], "random-gammas"),
         ],
     )
     def test_validate_args(self, options: list[str], match: str) -> None:
-        r'''The swap only, a group, a tolerance below 1, gammas >= 0.'''
+        r'''Swap only, a group, tolerance below 1, gammas >= 0, no draws.'''
         args = control.build_parser().parse_args(options)
 
         with pytest.raises(ValueError, match=match):
@@ -339,7 +373,7 @@ class TestRandomControlErrors:
 
     def test_draw_random_sets_needs_enough_matches(self) -> None:
         r'''More groups than matching features raise ValueError.'''
-        with pytest.raises(ValueError, match="within 10%"):
+        with pytest.raises(ValueError, match="within 15%"):
             control.draw_random_sets(
                 _make_strength(), {"amplified": [0], "zeroed": [10]},
                 n_random=4,

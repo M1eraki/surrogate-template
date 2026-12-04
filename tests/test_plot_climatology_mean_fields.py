@@ -118,7 +118,7 @@ class TestClimatologyUnittest:
         assert (norm.vmin, norm.vcenter, norm.vmax) == (-60.0, 0.0, 60.0)
 
     def test_temperature_single_sign_uses_one_hue(self) -> None:
-        r'''Below 0 degC Blues_r, above Reds, crossing 0 seismic.'''
+        r'''Below 0 degC Blues_r, above Oranges, crossing 0 RdBu_r.'''
         cold_cmap, cold = clim.panel_style(
             np.array([-60.0, -40.0]), "temperature",
         )
@@ -130,8 +130,8 @@ class TestClimatologyUnittest:
         )
 
         assert (cold_cmap, cold.vmin, cold.vmax) == ("Blues_r", -60.0, -40.0)
-        assert (warm_cmap, warm.vmin, warm.vmax) == ("Reds", 5.0, 30.0)
-        assert (mixed_cmap, mixed.vmin, mixed.vmax) == ("seismic", -25.0,
+        assert (warm_cmap, warm.vmin, warm.vmax) == ("Oranges", 5.0, 30.0)
+        assert (mixed_cmap, mixed.vmin, mixed.vmax) == ("RdBu_r", -25.0,
                                                         25.0)
 
     def test_negative_wind_stays_diverging(self) -> None:
@@ -165,7 +165,7 @@ class TestClimatologyUnittest:
             -4.0, 4.0,
         )
         assert [cmap for cmap, _ in temperature_styles] == [
-            "Blues_r", "seismic",
+            "Blues_r", "RdBu_r",
         ]
 
     def test_shared_scale_covers_all_levels(self) -> None:
@@ -290,8 +290,9 @@ class TestClimatologyFunctional:
             tmp_path / "z.png", columns=2, dpi=40,
         )
 
-        titles = [axis.get_title() for axis in figure.axes[:3]]
-        assert titles == ["1000 hPa", "850 hPa", "500 hPa"]
+        titles = [axis.get_title(loc="left") for axis in figure.axes[:3]]
+        assert titles == ["(a) 1000 hPa", "(b) 850 hPa", "(c) 500 hPa"]
+        assert figure._suptitle is None
         # The title sits close above the maps: the first map starts
         # HEADER_IN plus its own title below the top edge.
         height = figure.get_size_inches()[1]
@@ -355,8 +356,8 @@ class TestClimatologyFunctional:
             tmp_path / "surface.png", dpi=40,
         )
 
-        assert [axis.get_title() for axis in figure.axes[:4]] == [
-            "T2m", "MSLP", "U10", "V10",
+        assert [axis.get_title(loc="left") for axis in figure.axes[:4]] == [
+            "(a) T2m", "(b) MSLP", "(c) U10", "(d) V10",
         ]
         assert (tmp_path / "surface.png").exists()
         plt.close(figure)
@@ -377,8 +378,8 @@ class TestClimatologyFunctional:
             tmp_path / "zonal.png", dpi=40, zonal=True,
         )
 
-        assert [axis.get_title() for axis in figure.axes[:4]] == [
-            "T2m*", "MSLP*", "U10*", "V10*",
+        assert [axis.get_title(loc="left") for axis in figure.axes[:4]] == [
+            "(a) T2m*", "(b) MSLP*", "(c) U10*", "(d) V10*",
         ]
         bars = figure.axes[4:]
         assert all(
@@ -402,14 +403,14 @@ class TestClimatologyFunctional:
 
         assert len(figure.axes) == 2 + 2
         assert figure.axes[2].get_xlabel() == "Z* [m]"
-        assert "Zonal anomaly" in figure._suptitle.get_text()
+        assert figure._suptitle is None
         plt.close(figure)
 
     def test_seasonal_panels_one_row_per_field_one_bar_per_row(
             self,
             tmp_path: pathlib.Path,
     ) -> None:
-        r'''Seasons head the first row only; fields label rows on the left.'''
+        r'''Number all season panels; fields label rows on the left.'''
         rng = np.random.default_rng(seed=19921225)
         fields = [
             ("geopotential", "Z500", 5500.0 + rng.random((4, 8, 4))),
@@ -422,9 +423,11 @@ class TestClimatologyFunctional:
         )
 
         maps, bars = figure.axes[:8], figure.axes[8:]
-        assert [axis.get_title() for axis in maps] == [
-            "DJF", "MAM", "JJA", "SON", "", "", "", "",
+        assert [axis.get_title(loc="left") for axis in maps] == [
+            "(a) DJF", "(b) MAM", "(c) JJA", "(d) SON",
+            "(e) DJF", "(f) MAM", "(g) JJA", "(h) SON",
         ]
+        assert figure._suptitle is None
         row_labels = [
             [text.get_text() for text in maps[index].texts]
             for index in (0, 4)

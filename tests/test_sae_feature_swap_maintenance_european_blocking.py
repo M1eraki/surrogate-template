@@ -10,6 +10,7 @@ sweep with synthetic forecasts and its redrawing from the run files.
 '''
 
 # System modules
+import argparse
 import json
 import pathlib
 from typing import Optional
@@ -526,6 +527,162 @@ class TestFeatureSwapUnittest:
             "swap,gamma=0.5": "gamma=0.5", "swap,gamma=2": "gamma=2",
             "zero": "gamma=0",
         }
+
+    def test_scaling_takes_one_gamma_per_feature(self) -> None:
+        r'''Each feature x (1 + its gamma) firing, its gamma when silent.'''
+        parts = _make_substitution_parts()
+        mask = np.array([True, False, True, False, False])
+        region = torch.as_tensor(mask)[:, None]
+        hidden = parts["hidden"]
+        # Every feature: with k = 3 of 6, some are silent on every token.
+        features = list(range(6))
+        gammas = np.linspace(0.25, 1.5, 6)
+        with torch.no_grad():
+            _, _, acts, _ = swap.RegionalFeatureScaling(
+                parts["network"], parts["sae"], parts["mean"],
+                parts["scale"], [0], mask, layer_index=0,
+            )._encode(hidden)
+        alpha = acts[:, features]
+        factor = torch.as_tensor(gammas, dtype=alpha.dtype)
+        target = torch.where(alpha > 0, alpha * (1.0 + factor),
+                             factor.expand_as(alpha))
+        raised = torch.where(region, target - alpha, torch.zeros_like(alpha))
+        expected = hidden + (
+            (raised @ parts["sae"].w_dec[features]) / parts["scale"]
+        ).reshape(hidden.shape)
+        scaling = swap.RegionalFeatureScaling(
+            parts["network"], parts["sae"], parts["mean"], parts["scale"],
+            features, mask, gamma=gammas, layer_index=0,
+        )
+
+        with torch.no_grad():
+            output = scaling.modify(hidden)
+
+        torch.testing.assert_close(output, expected, atol=1e-6, rtol=1e-5)
+        assert bool((alpha[region.expand_as(alpha)] == 0).any())
+        np.testing.assert_allclose(scaling.increase, gammas)
+        np.testing.assert_allclose(scaling.value, gammas)
+        assert scaling.zero_fraction == 1.0
+
+    def test_scaling_weaken_scale_takes_one_zero_gamma_per_feature(
+            self,
+    ) -> None:
+        r'''With zero_gamma each weakened feature keeps 1 - its gamma.'''
+        parts = _make_substitution_parts()
+        mask = np.ones(5, dtype=bool)
+        hidden = parts["hidden"]
+        with torch.no_grad():
+            _, _, acts, _ = swap.RegionalFeatureScaling(
+                parts["network"], parts["sae"], parts["mean"],
+                parts["scale"], [0], mask, layer_index=0,
+            )._encode(hidden)
+        amplified, weakened = [0, 1, 2], [3, 4, 5]
+        cuts = np.array([0.25, 0.5, 0.75])
+        alpha, beta = acts[:, amplified], acts[:, weakened]
+        target = torch.where(alpha > 0, 1.5 * alpha,
+                             torch.full_like(alpha, 0.5))
+        kept = beta * torch.as_tensor(cuts, dtype=beta.dtype)
+        atoms = parts["sae"].w_dec
+        expected = hidden + (
+            ((target - alpha) @ atoms[amplified] - kept @ atoms[weakened])
+            / parts["scale"]
+        ).reshape(hidden.shape)
+        scaling = swap.RegionalFeatureScaling(
+            parts["network"], parts["sae"], parts["mean"], parts["scale"],
+            amplified, mask, gamma=[0.5, 0.5, 0.5], zero_indices=weakened,
+            layer_index=0, weaken="scale", zero_gamma=cuts,
+        )
+
+        with torch.no_grad():
+            output = scaling.modify(hidden)
+
+        torch.testing.assert_close(output, expected, atol=1e-6, rtol=1e-5)
+        np.testing.assert_allclose(scaling.zero_fraction, cuts)
+        assert scaling.forcing_summary()["mean_zeroed_activation"] == (
+            pytest.approx(float(kept.sum()) / kept.numel())
+        )
+
+    def test_scaling_per_feature_without_weakened_features(self) -> None:
+        r'''Per-feature gammas need no zero_gamma when nothing weakens.'''
+        parts = _make_substitution_parts()
+
+        scaling = swap.RegionalFeatureScaling(
+            parts["network"], parts["sae"], parts["mean"], parts["scale"],
+            [0, 1], np.ones(5, dtype=bool), gamma=[0.5, 0.2],
+            layer_index=0, weaken="scale",
+        )
+
+        assert scaling.zero_fraction == 1.0
+        np.testing.assert_allclose(scaling.boost, [0.5, 0.2])
+
+    @pytest.mark.parametrize(
+        "options, match",
+        [({"gamma": [0.5, 0.5, 0.5]}, "3 values for 2 features"),
+         ({"gamma": [0.5, -0.1]}, "finite and >= 0"),
+         ({"gamma": [0.5, 0.5], "weaken": "scale"}, "need zero_gamma"),
+         ({"gamma": [0.5, 0.5], "weaken": "scale", "zero_gamma": [1.5]},
+          "must be <= 1"),
+         ({"gamma": [0.5, 0.5], "weaken": "scale",
+           "zero_gamma": [0.2, 0.3]}, "2 values for 1 features")],
+    )
+    def test_scaling_rejects_bad_per_feature_gammas(
+            self,
+            options: dict,
+            match: str,
+    ) -> None:
+        r'''Per-feature gammas fit the features and stay in range.'''
+        parts = _make_substitution_parts()
+
+        with pytest.raises(ValueError, match=match):
+            swap.RegionalFeatureScaling(
+                parts["network"], parts["sae"], parts["mean"],
+                parts["scale"], [0, 1], np.ones(5, dtype=bool),
+                zero_indices=[2], layer_index=0, **options,
+            )
+
+    def test_forcing_needs_hybrid_for_per_feature_values(self) -> None:
+        r'''Per-feature targets are refused outside the hybrid mode.'''
+        parts = _make_substitution_parts()
+
+        with pytest.raises(ValueError, match="needs mode 'hybrid'"):
+            swap.fmod.RegionalFeatureForcing(
+                parts["network"], parts["sae"], parts["mean"],
+                parts["scale"], [0, 1], [0.1, 0.2], np.ones(5, dtype=bool),
+                mode="set", layer_index=0,
+            )
+
+    def test_silent_activation_per_feature(self) -> None:
+        r'''Silent features take their own gamma, 0, or the set value.'''
+        gammas = np.array([0.0, 0.2, 0.4])
+
+        np.testing.assert_allclose(swap.silent_activation(gammas),
+                                   [0.0, 0.2, 0.4])
+        np.testing.assert_allclose(swap.silent_activation(gammas, "zero"),
+                                   0.0)
+        np.testing.assert_allclose(
+            swap.silent_activation(gammas, silent_value=0.5),
+            [0.0, 0.5, 0.5])
+
+    def test_map_row_labels_name_random_draws(self) -> None:
+        r'''A draw is named by its number and its mean gamma.'''
+        settings = [("swap,random=1", 0.05, True),
+                    ("swap,random=2", 0.0731, True)]
+
+        labels = swap.map_row_labels(settings)
+
+        assert labels == {"swap,random=1": "Random 1, mean γ = 0.05",
+                          "swap,random=2": "Random 2, mean γ = 0.0731"}
+        assert swap.map_row_labels(
+            settings[:1] + [("zero", 0.0, True)])["swap,random=1"] == (
+            "Swap, random 1, mean γ = 0.05")
+        assert swap.source_titles(settings)["swap,random=1"] == (
+            "Random 1, mean γ = 0.05")
+
+    def test_run_hook_options_refuse_random_runs(self) -> None:
+        r'''A run of per-feature gammas cannot be rolled out from one.'''
+        with pytest.raises(ValueError, match="random_gammas.csv"):
+            swap.run_hook_options(argparse.Namespace(
+                random_gammas=[0.01, 0.1]))
 
     def test_blocking_persistence_and_summary(self) -> None:
         r'''Blocking days in a row from lead 1 and their change.'''

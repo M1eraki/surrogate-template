@@ -120,6 +120,8 @@ def _fake_terms(
         t: np.ndarray,
         kmax: int,
         dz: float,
+        refine: int = 4,
+        npart: int | None = None,
 ) -> dict:
     r'''Stand-in for falwa_terms: the fields follow u at the top.'''
     top = np.asarray(u[0], dtype=float)
@@ -394,9 +396,10 @@ class TestEra5HovmollerUnittest:
         assert era5.resolve_store(dirs, Path("o.zarr")) == Path("o.zarr")
 
     def test_read_window_reads_every_level(self) -> None:
-        r'''T, U and V come back on every level at every time.'''
+        r'''T, U and V come back on every level, without Z or q.'''
         fields = _window_fields(2)
 
+        assert set(fields.data_vars) == set(era5.LWA_INPUTS)
         assert fields["u"].dims == ("time", "pressure", "latitude",
                                     "longitude")
         np.testing.assert_allclose(fields["pressure"].values, LEVELS)
@@ -422,6 +425,19 @@ class TestEra5HovmollerUnittest:
         assert failed == [{"time": "2020-01-02 06:00",
                            "error": "ValueError: no convergence"}]
         assert data["lwa"].attrs["units"] == "m s-1"
+
+    def test_event_fields_pass_the_falwa_grid(self) -> None:
+        r'''kmax, dz, refine and npart reach the terms in this order.'''
+        seen = []
+
+        def _terms(*args: object) -> dict:
+            seen.append(args[6:])
+            return _fake_terms(*args)
+
+        era5.event_fields(_window_fields(1), 20, 500.0, terms=_terms,
+                          refine=1, npart=65)
+
+        assert seen == [(20, 500.0, 1, 65)]
 
     def test_daily_means_average_each_day(self) -> None:
         r'''Each day averages its states; NaN states are skipped.'''

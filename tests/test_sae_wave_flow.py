@@ -21,7 +21,7 @@ import numpy as np
 import pandas as pd
 import pytest
 import xarray as xr
-from matplotlib.colors import BoundaryNorm
+from matplotlib.colors import BoundaryNorm, to_hex
 
 # Internal modules
 from evaluation.sae.wave_flow import analyze_flux_capacity as capacity
@@ -129,6 +129,46 @@ def _make_case() -> xr.Dataset:
     )
 
 
+def _make_full_case() -> xr.Dataset:
+    r'''One export case of the five fields: ERA5, original, steered.
+
+    z = 7000 ln(1000 / p) m decreases with pressure (z500 = 4852 m);
+    the steered u differs from the original at step 1.
+    '''
+    pressure = np.array([300.0, 500.0, 850.0])
+    sources = [common.ANALYSIS, common.ORIGINAL, STEERED[0]]
+    shape = (1, len(sources), 2, pressure.size, LATITUDE.size,
+             LONGITUDE.size)
+    height = 7000.0 * np.log(1000.0 / pressure)
+    z = np.broadcast_to(height[None, None, None, :, None, None],
+                        shape).copy()
+    u = np.full(shape, 10.0)
+    u[0, 2, 1] = 12.0
+    dims = ("init", "source", "time", "pressure", "latitude", "longitude")
+    lead = pd.to_timedelta([0, 6], unit="h")
+    return xr.Dataset(
+        {"temperature": (dims, np.full(shape, 250.0)), "u": (dims, u),
+         "v": (dims, np.zeros(shape)), "z": (dims, z),
+         "q": (dims, np.full(shape, 0.005))},
+        coords={"init": [INIT], "source": sources, "time": lead,
+                "lead_hours": ("time", [0, 6]),
+                "valid_time": (("init", "time"),
+                               (INIT + lead).values[None, :]),
+                "pressure": pressure, "latitude": LATITUDE,
+                "longitude": LONGITUDE},
+    )
+
+
+def _reference_for(case: xr.Dataset,
+                   z500_offset: float = 0.0) -> xr.Dataset:
+    r'''A dynamics_6hourly-like reference of a case, z500 shifted.'''
+    data = {}
+    for (field, level), name in export_multilevel.REFERENCE_FIELDS.items():
+        values = case[field].sel(pressure=level).drop_vars("pressure")
+        data[name] = values + z500_offset if name == "z500" else values
+    return xr.Dataset(data)
+
+
 # -----------------------------------------------------------
 # Functional tests
 # -----------------------------------------------------------
@@ -193,6 +233,63 @@ class TestWaveFlowFunctional:
         assert row["tm_days_original"] == 1
         assert row["tm_days_steered"] == 3
         assert row["delta_flux_net"] == pytest.approx(0.0, abs=1e-12)
+
+    def test_plot_cumulative_draws_era5_and_original_budgets(
+            self,
+            tmp_path: Path,
+    ) -> None:
+        r'''ERA5 and the original get their own budgets before the gammas.'''
+        lwa = _make_lwa()
+        box = (0.0, 90.0, 40.0, 70.0)
+        data = budget.interval_budget(lwa)
+        lead_coords = {name: data[name] for name in (
+            "lead_start_hours", "lead_end_hours", "lead_mid_hours")}
+        terms = data[list(budget.BUDGET_VARS)]
+        _, cumulative = budget._box_cumulative(
+            budget.paired_differences(terms, STEERED),
+            budget.paired_differences(lwa[["lwa"]], STEERED)["lwa"], box,
+            lead_coords)
+        references = list(budget.REFERENCE_SOURCES)
+        _, reference = budget._box_cumulative(
+            terms.sel(source=references), lwa["lwa"].sel(source=references),
+            box, lead_coords)
+        texts = {source: f"note {source}" for source in SOURCES}
+        path = tmp_path / "cumulative_budget.png"
+
+        figure = budget._plot_cumulative(
+            cumulative.sel(init=INIT), reference.sel(init=INIT),
+            {STEERED[0]: 0.01, STEERED[1]: 0.1}, texts, "t", path, 40)
+
+        assert path.is_file()
+        assert [axis.get_title() for axis in figure.axes] == [
+            "ERA5", "Original", "gamma = 0.01, steered - original",
+            "gamma = 0.1, steered - original"]
+        assert figure.axes[0].texts[0].get_text() == (
+            f"note {common.ANALYSIS}")
+        # Lines: the zero line, the box <A> change, then I ... IV.
+        steps = np.arange(1, 5)
+        # <A> grows at 0 (ERA5), 1 (original) and 4 (gamma 0.1) m/s per
+        # day; I ... III are 0.5, 0.25 and 0.125 m/s per day in every
+        # source, so IV takes the rest, each over 0.25 day.
+        for k, rate in ((0, 0.0), (1, 1.0)):
+            lines = figure.axes[k].lines
+            np.testing.assert_allclose(lines[1].get_ydata(),
+                                       0.25 * rate * steps)
+            np.testing.assert_allclose(lines[2].get_ydata(),
+                                       0.125 * steps)
+            np.testing.assert_allclose(lines[5].get_ydata(),
+                                       0.25 * (rate - 0.875) * steps)
+        delta = figure.axes[3].lines
+        np.testing.assert_allclose(delta[1].get_ydata(), 0.75 * steps)
+        np.testing.assert_allclose(delta[2].get_ydata(), 0.0, atol=1e-12)
+        np.testing.assert_allclose(delta[5].get_ydata(), 0.75 * steps)
+        # One y axis for the budgets, another for the differences.
+        shared = figure.axes[0].get_shared_y_axes()
+        assert shared.joined(figure.axes[0], figure.axes[1])
+        assert shared.joined(figure.axes[2], figure.axes[3])
+        assert not shared.joined(figure.axes[1], figure.axes[2])
+        assert "Delta" not in figure.axes[0].get_ylabel()
+        assert "Delta" in figure.axes[2].get_ylabel()
 
     def test_pvy_paired_summary_labels_luo_consistency(self) -> None:
         r'''A PVy drop with gained blocking days reads consistent.'''
@@ -274,11 +371,12 @@ class TestWaveFlowUnittest:
         np.testing.assert_allclose(levels, [50.0, 500.0, 1000.0])
 
     def test_multilevel_fields_reads_by_name_and_level(self) -> None:
-        r'''Every channel and level lands at its own place.'''
+        r'''Every channel and level lands at its own place; z in m.'''
         names = ["v_component_of_wind", "temperature",
-                 "u_component_of_wind"]
+                 "u_component_of_wind", "geopotential",
+                 "specific_humidity"]
         levels = np.array([500, 50, 1000])
-        state = np.zeros((3, 3, LONGITUDE.size, LATITUDE.size),
+        state = np.zeros((5, 3, LONGITUDE.size, LATITUDE.size),
                          dtype=np.float32)
         for i, _ in enumerate(names):
             for j, level in enumerate(levels):
@@ -299,15 +397,99 @@ class TestWaveFlowUnittest:
         np.testing.assert_allclose(
             data["u"].isel(time=1, latitude=2, longitude=3).values,
             [2050.0, 2500.0, 3000.0])
+        np.testing.assert_allclose(
+            data["z"].isel(time=0, latitude=0, longitude=0).values,
+            np.array([3050.0, 3500.0, 4000.0]) / 9.80665, rtol=1e-6)
+        np.testing.assert_allclose(
+            data["q"].isel(time=0, latitude=0, longitude=0).values,
+            [4050.0, 4500.0, 5000.0])
+        assert data["z"].attrs["units"] == "m"
+
+    def test_check_fields_accepts_heights_and_humidity(self) -> None:
+        r'''Five plausible fields pass and report their units.'''
+        summary = export_multilevel._check_fields(_make_full_case())
+
+        assert summary["z"]["units"] == "m"
+        assert summary["q"]["units"] == "kg kg-1"
+
+    def test_check_reference_compares_heights(self) -> None:
+        r'''z300 and z500 are compared with the height tolerance.'''
+        case = _make_full_case()
+
+        report = export_multilevel._check_reference(
+            case, _reference_for(case), 0.05, 0.5)
+
+        assert report["compared"]
+        assert f"{STEERED[0]} z500" in report["max_abs_difference"]
+        assert report["tolerance_height_m"] == 0.5
+
+    def test_check_fields_reports_forecast_humidity_outside_range(
+            self,
+    ) -> None:
+        r'''A forecast q below -0.001 is recorded and noted, not refused.'''
+        case = _make_full_case()
+        humidity = case["q"].values.copy()
+        humidity[0, 2, 1, 0, 0, 0] = -0.002
+        case["q"] = (case["q"].dims, humidity)
+
+        summary = export_multilevel._check_fields(case)
+
+        record = summary["q"]["outside_range"]
+        assert record[STEERED[0]]["min"] == pytest.approx(-0.002)
+        assert record[STEERED[0]]["fraction_outside"] > 0.0
+        assert record[common.ANALYSIS]["fraction_outside"] == 0.0
+        notes = export_multilevel._range_notes(summary)
+        assert len(notes) == 1
+        assert notes[0].startswith(f"{STEERED[0]} q: -0.002")
+
+    def test_check_fields_reports_forecast_temperature_outside_range(
+            self,
+    ) -> None:
+        r'''A forecast T of 369 K is recorded and noted, not refused.'''
+        case = _make_full_case()
+        temperature = case["temperature"].values.copy()
+        temperature[0, 2, 1, 1, 0, 0] = 369.0
+        case["temperature"] = (case["temperature"].dims, temperature)
+
+        summary = export_multilevel._check_fields(case)
+
+        record = summary["temperature"]["outside_range"]
+        assert record[STEERED[0]]["max"] == pytest.approx(369.0)
+        assert record[common.ANALYSIS]["fraction_outside"] == 0.0
+        notes = export_multilevel._range_notes(summary)
+        assert len(notes) == 1
+        assert notes[0].startswith(f"{STEERED[0]} temperature: 250 ... 369 K")
+
+    def test_check_fields_reports_forecast_heights_out_of_order(
+            self,
+    ) -> None:
+        r'''A forecast z rising with pressure is recorded, not refused.'''
+        case = _make_full_case()
+        height = case["z"].values.copy()
+        height[0, 2, 1, :, 0, 0] = height[0, 2, 1, ::-1, 0, 0].copy()
+        case["z"] = (case["z"].dims, height)
+
+        summary = export_multilevel._check_fields(case)
+
+        order = summary["z"]["order"]
+        assert order[STEERED[0]]["fraction_not_decreasing"] > 0.0
+        assert order[common.ANALYSIS]["fraction_not_decreasing"] == 0.0
+        notes = export_multilevel._range_notes(summary)
+        assert notes == [note for note in notes
+                         if note.startswith(f"{STEERED[0]} z:")]
+        assert len(notes) == 1
 
     def test_compute_case_fills_every_state(self) -> None:
         r'''compute_case calls the terms once per source and state.'''
         calls = []
+        grids = set()
 
         def _terms(lon: np.ndarray, lat: np.ndarray, plev: np.ndarray,
                    u: np.ndarray, v: np.ndarray, t: np.ndarray,
-                   kmax: int, dz: float) -> dict:
+                   kmax: int, dz: float, refine: int,
+                   npart: int | None) -> dict:
             calls.append(float(u[0, 0, 0]))
+            grids.add((refine, npart))
             return {name: np.full((lat.size, lon.size), u[0, 0, 0])
                     for name in compute_lwa.OUTPUT_FIELDS}
 
@@ -318,11 +500,37 @@ class TestWaveFlowUnittest:
 
         assert failed == []
         assert len(calls) == 2 * case.sizes["time"]
+        assert grids == {(compute_lwa.DEFAULT_REFINE, None)}
         assert data["lwa"].dims == ("init", "source", "time", "latitude",
                                     "longitude")
         np.testing.assert_allclose(
             data["lwa"].sel(source=common.ORIGINAL).values[0, :, 0, 0],
             [1.0, 2.0])
+
+    def test_fine_grid_holds_model_points(self) -> None:
+        r'''Refining 5.625 degrees by 4 gives 256 x 129 with the poles.'''
+        lon = np.arange(64) * 5.625
+        lat = np.linspace(-87.1875, 87.1875, 32)
+
+        grid = compute_lwa._fine_grid(lon, lat, 4)
+
+        assert grid["refined"]
+        assert (grid["lon"].size, grid["lat"].size) == (256, 129)
+        np.testing.assert_allclose(grid["lat"][[0, 64, -1]],
+                                   [-90.0, 0.0, 90.0])
+        np.testing.assert_allclose(grid["lat"][grid["rows"]], lat)
+        np.testing.assert_allclose(grid["lon"][grid["cols"]], lon)
+
+    def test_interpolate_is_bilinear_and_periodic(self) -> None:
+        r'''Linear in latitude to the poles, wrapping past 360 E.'''
+        field = (LATITUDE[:, None] + 0.0 * LONGITUDE[None, :]
+                 + np.arange(8.0)[None, :])
+
+        out = compute_lwa._interpolate(field[None], LONGITUDE, LATITUDE,
+                                       np.array([22.5, 337.5]),
+                                       np.array([90.0, 52.5]))
+
+        np.testing.assert_allclose(out[0], [[90.5, 93.5], [53.0, 56.0]])
 
     def test_interval_budget_residual(self) -> None:
         r'''IV is the tendency minus the mean of the three terms.'''
@@ -359,20 +567,39 @@ class TestWaveFlowUnittest:
         path = tmp_path / "h.png"
 
         figure = budget._plot_hovmoller(
-            case, gammas, (0.0, 60.0, 40.0, 70.0), (0.0, 60.0, 35.0, 85.0),
+            case, gammas, (40.0, 70.0), (0.0, 60.0, 35.0, 85.0),
             "t", path, 40)
 
         assert path.is_file()
-        assert len(figure.axes) == 12
+        assert len(figure.axes) == 16
         assert [axis.get_title() for axis in figure.axes[:4]] == [
             "ERA5", "Original", "Steered, γ = 0.1",
             "Steered minus original"]
+        # Third row: Delta F1, F2 and F3 on one scale with one bar, below
+        # the panels above, wider (across their four columns) and in
+        # about their aspect.
+        terms = figure.axes[12:15]
+        assert [axis.get_title() for axis in terms] == [
+            budget.FLUX_TERM_TITLES[name] for name in budget.FLUX_TERMS]
+        assert terms[0].get_ylabel() == budget.FLUX_TERMS_NAME
+        assert terms[2].collections[0].colorbar.ax is figure.axes[15]
+        for axis in terms[1:]:
+            np.testing.assert_allclose(
+                axis.collections[0].norm.boundaries,
+                terms[0].collections[0].norm.boundaries)
+        # In display units: get_position is relative to each subfigure.
+        above, below = (figure.axes[0].get_window_extent(),
+                        terms[0].get_window_extent())
+        assert below.width > 1.2 * above.width
+        assert below.height / below.width == pytest.approx(
+            above.height / above.width, rel=0.2)
+        assert below.y1 < figure.axes[4].get_window_extent().y0
         assert figure.axes[0].title.get_fontweight() == "bold"
         # Drawn enlarged for print; the module constants are restored.
         assert figure.axes[0].title.get_fontsize() == pytest.approx(
             budget.HOVMOLLER_FONTS["column"]
             * budget.event_mean.PAPER_FONT_SCALE)
-        assert budget.HOVMOLLER_FONTS["column"] == 44.0
+        assert budget.HOVMOLLER_FONTS["column"] == 55.0
         # The panels are laid out below the extra gap under the title.
         gap = (budget.HOVMOLLER_TITLE_GAP_IN
                * budget.event_mean.PAPER_FIGURE_SCALE)
@@ -384,9 +611,9 @@ class TestWaveFlowUnittest:
         assert [text.get_text() for text in figure.texts] == ["t"]
         np.testing.assert_allclose(figure.axes[4].get_xticks(),
                                    budget.HOVMOLLER_LON_TICKS)
-        # 9 states every 6 h: ticks at lead days 0, 1 and 2 only.
-        np.testing.assert_allclose(figure.axes[0].get_yticks(),
-                                   [0.0, 1.0, 2.0])
+        # 9 states every 6 h (Day 0 ... +2): of Day +1, +3, +5 and +7
+        # only Day +1 is within the leads.
+        np.testing.assert_allclose(figure.axes[0].get_yticks(), [1.0])
         assert figure.axes[0].lines[0].get_linewidth() == pytest.approx(
             budget.TOKEN_LINE["linewidth"]
             * budget.event_mean.PAPER_FIGURE_SCALE)
@@ -398,10 +625,15 @@ class TestWaveFlowUnittest:
         assert delta.norm.vmin == pytest.approx(-delta.norm.vmax)
         assert delta.norm.vmax != pytest.approx(lwa.norm.vmax)
         assert isinstance(lwa.norm, BoundaryNorm)
+        # <A>cos(phi) of the forecasts is on the fixed LWA scale.
+        np.testing.assert_allclose(lwa.norm.boundaries, np.arange(0, 41, 5))
+        assert lwa.cmap.N == 8
         # The forecast bars hang on the steered panel, the third column,
         # and read as the difference's without the Delta.
         forecast_bar = figure.axes[2].collections[0].colorbar
         assert forecast_bar.extend == "both"
+        flux_bar = figure.axes[6].collections[0].colorbar
+        assert flux_bar.extend == "both"
         assert delta.colorbar.extend == "both"
         assert forecast_bar.ax.get_ylabel() == budget.HOVMOLLER_LABELS["lwa"]
         assert delta.colorbar.ax.get_ylabel() == (
@@ -419,7 +651,7 @@ class TestWaveFlowUnittest:
         days = (np.arange(9) * 0.25)[:, None]
 
         figure = budget._plot_hovmoller(
-            case, {STEERED[1]: 0.1}, (0.0, 60.0, 40.0, 70.0),
+            case, {STEERED[1]: 0.1}, (40.0, 70.0),
             (0.0, 60.0, 35.0, 85.0), "t", tmp_path / "h.png", 40)
 
         # Original: <A> = base + t (days) at every state; times cos,
@@ -436,6 +668,128 @@ class TestWaveFlowUnittest:
             np.broadcast_to(3.0 * days * np.sum(weights ** 2)
                             / weights.sum(), (days.size, len(window))))
 
+    def test_lead_axis_marks_odd_days_only(self, tmp_path: Path) -> None:
+        r'''A week of leads is labelled at Day +1, +3, +5 and +7 only.'''
+        case = _make_lwa(n_times=32).sel(init=INIT)
+
+        figure = budget._plot_hovmoller(
+            case, {STEERED[1]: 0.1}, (40.0, 70.0),
+            (0.0, 60.0, 35.0, 85.0), "t", tmp_path / "h.png", 40)
+
+        np.testing.assert_allclose(figure.axes[0].get_yticks(),
+                                   [1.0, 3.0, 5.0, 7.0])
+        np.testing.assert_allclose(figure.axes[12].get_yticks(),
+                                   [1.0, 3.0, 5.0, 7.0])
+
+    def test_plot_convergence_draws_falwa_term_one(
+            self,
+            tmp_path: Path,
+    ) -> None:
+        r'''Daily means of falwa's I at 45 N: forecasts and difference.'''
+        case = _make_lwa(n_times=9).sel(init=INIT)
+        steered = case["source"] == STEERED[1]
+        name = budget.CONVERGENCE_FIELD
+        # The lead in hours; the strongest gamma 1.5 more.
+        hours = case["lead_hours"]
+        case[name] = (case[name] * 0.0 + hours).where(~steered,
+                                                      hours + 1.5)
+        # Stored divided by cos: times cos(45 N), a grid latitude, it is
+        # falwa's convergence_zonal_advective_flux there, per day; no
+        # latitude mean.
+        factor = np.cos(np.deg2rad(45.0))
+        path = tmp_path / budget.CONVERGENCE_FIGURE
+
+        figure = budget._plot_convergence(
+            case, {STEERED[0]: 0.01, STEERED[1]: 0.1},
+            (0.0, 60.0, 35.0, 85.0), "t", path, 40)
+
+        assert path.is_file()
+        # Four panels, then the bars of the forecasts and of the change.
+        assert len(figure.axes) == 6
+        assert [axis.get_title() for axis in figure.axes[:4]] == [
+            "ERA5", "Original", "Steered, γ = 0.1",
+            budget.HOVMOLLER_DELTA_TITLE]
+        assert figure.axes[0].get_ylabel() == (
+            f"{budget.HOVMOLLER_NAMES[name]}\n45°N")
+        meshes = [axis.collections[0] for axis in figure.axes[:4]]
+        # States 0 ... 48 h: lead day 0 (0-18 h), 1 (24-42 h) and 2
+        # (48 h), rows of the five longitudes of the window.
+        daily = np.repeat([[9.0], [33.0], [48.0]], 5, axis=1)
+        for mesh, shift in zip(meshes[:3], [0.0, 0.0, 1.5]):
+            drawn = np.asarray(mesh.get_array()).reshape(daily.shape)
+            np.testing.assert_allclose(drawn, (daily + shift) * factor)
+        np.testing.assert_allclose(
+            np.asarray(meshes[3].get_array()).reshape(daily.shape),
+            1.5 * factor)
+        np.testing.assert_allclose(figure.axes[0].get_yticks(), [1.0])
+        np.testing.assert_allclose(figure.axes[3].get_xticks(),
+                                   budget.HOVMOLLER_LON_TICKS)
+        forecast, delta = meshes[2], meshes[3]
+        assert forecast.norm.vmin == pytest.approx(-forecast.norm.vmax)
+        assert delta.norm.vmin == pytest.approx(-delta.norm.vmax)
+        for mesh in meshes[:2]:
+            np.testing.assert_allclose(mesh.norm.boundaries,
+                                       forecast.norm.boundaries)
+        assert forecast.colorbar.ax is figure.axes[4]
+        assert forecast.colorbar.ax.get_ylabel() == (
+            budget.HOVMOLLER_LABELS[name])
+        assert delta.colorbar.ax is figure.axes[5]
+        assert delta.colorbar.ax.get_ylabel() == (
+            budget.HOVMOLLER_DELTA_LABELS[name])
+        assert [text.get_text() for text in figure.texts] == ["t"]
+
+    def test_plot_convergence_takes_next_latitude_north(
+            self,
+            tmp_path: Path,
+    ) -> None:
+        r'''Without 45 N the row is the nearest grid latitude north of it.'''
+        case = _make_lwa(n_times=9).sel(init=INIT).assign_coords(
+            latitude=[30.0, 42.0, 48.0, 75.0])
+        steered = case["source"] == STEERED[1]
+        name = budget.CONVERGENCE_FIELD
+        # 1 at 42 N (nearer 45 N), 2 at 48 N; the steered 1 more.
+        rows = xr.DataArray([0.0, 1.0, 2.0, 3.0], dims="latitude",
+                            coords={"latitude": case["latitude"]})
+        case[name] = case[name] * 0.0 + rows
+        case[name] = case[name].where(~steered, case[name] + 1.0)
+
+        figure = budget._plot_convergence(
+            case, {STEERED[1]: 0.1}, (0.0, 60.0, 35.0, 85.0), "t",
+            tmp_path / "c.png", 40)
+
+        assert figure.axes[0].get_ylabel() == (
+            f"{budget.HOVMOLLER_NAMES[name]}\n48°N")
+        np.testing.assert_allclose(
+            np.asarray(figure.axes[1].collections[0].get_array()),
+            2.0 * np.cos(np.deg2rad(48.0)))
+
+    def test_convergence_latitude_takes_grid_value_near_target(
+            self,
+    ) -> None:
+        r'''A grid latitude within LATITUDE_ATOL of 45 N counts as 45 N.'''
+        lat = np.array([30.0, 44.9999, 46.0, 60.0])
+
+        assert budget._convergence_latitude(lat) == pytest.approx(44.9999)
+        assert budget._convergence_latitude(lat, 45.5) == 46.0
+
+    def test_lat_text_labels_north_and_south(self) -> None:
+        r'''Latitude labels read in degrees north and south.'''
+        assert [budget._lat_text(lat) for lat in (45.0, 0.0, -30.0)] == [
+            "45°N", "0°", "30°S"]
+
+    def test_daily_means_skip_nan_states(self) -> None:
+        r'''A day averages its finite states; one without any is NaN.'''
+        days = np.arange(12) * 0.25
+        values = np.arange(12.0)[None, :, None].copy()
+        values[0, 4:6, 0] = np.nan
+        values[0, 8:, 0] = np.nan
+
+        whole, means = budget._daily_means(days, values)
+
+        np.testing.assert_allclose(whole, [0.0, 1.0, 2.0])
+        np.testing.assert_allclose(means[0, :2, 0], [1.5, 6.5])
+        assert np.isnan(means[0, 2, 0])
+
     def test_day_text_labels_lead_days(self) -> None:
         r'''Lead ticks read Day 0, Day +1, ... as the overview columns.'''
         assert [budget._day_text(day) for day in (0.0, 1.0, 7.0)] == [
@@ -450,36 +804,52 @@ class TestWaveFlowUnittest:
             self,
             tmp_path: Path,
     ) -> None:
-        r'''Delta F1, F2, F3 of the strongest gamma share one scale.'''
+        r'''Original, strongest gamma and difference of F1, F2 and F3.'''
         case = _make_lwa(n_times=9).sel(init=INIT)
         steered = case["source"] == STEERED[1]
         case["zonal_flux_f2"] = case["zonal_flux_f2"].where(~steered, 5.0)
         weights = np.cos(np.deg2rad(LATITUDE[1:3]))
+        # Times cos and cos-weighted over the band, in 10^2 m2 s-2.
+        factor = (budget.FLUX_DISPLAY_SCALE * np.sum(weights ** 2)
+                  / weights.sum())
         path = tmp_path / "f.png"
 
         figure = budget._plot_flux_terms(
             case, {STEERED[0]: 0.01, STEERED[1]: 0.1},
-            (0.0, 60.0, 40.0, 70.0), (0.0, 60.0, 35.0, 85.0), "t", path, 40)
+            (40.0, 70.0), (0.0, 60.0, 35.0, 85.0), "t", path, 40)
 
         assert path.is_file()
-        assert len(figure.axes) == 4
+        # Nine panels, then the bars of the forecasts and of the change.
+        assert len(figure.axes) == 11
         assert [axis.get_title() for axis in figure.axes[:3]] == [
-            budget.FLUX_TERM_TITLES[name] for name in budget.FLUX_TERMS]
-        meshes = [axis.collections[0] for axis in figure.axes[:3]]
-        # F2: steered 5, original 2, times cos and cos-weighted over the
-        # band, in 10^2 m2 s-2; F1 and F3 are equal in both forecasts.
-        np.testing.assert_allclose(np.asarray(meshes[0].get_array()), 0.0)
-        np.testing.assert_allclose(
-            np.asarray(meshes[1].get_array()),
-            3.0 * budget.FLUX_DISPLAY_SCALE * np.sum(weights ** 2)
-            / weights.sum())
-        np.testing.assert_allclose(np.asarray(meshes[2].get_array()), 0.0)
-        for mesh in meshes[1:]:
+            budget.FLUX_TERM_NAMES[name] for name in budget.FLUX_TERMS]
+        assert all(axis.get_title() == "" for axis in figure.axes[3:9])
+        assert [figure.axes[k].get_ylabel() for k in (0, 3, 6)] == [
+            "Original", "Steered, γ = 0.1", budget.HOVMOLLER_DELTA_TITLE]
+        meshes = [axis.collections[0] for axis in figure.axes[:9]]
+        # F1 = 1, F2 = 2 (steered 5) and F3 = 3 in both forecasts.
+        for k, value in enumerate([1.0, 2.0, 3.0, 1.0, 5.0, 3.0]):
+            np.testing.assert_allclose(np.asarray(meshes[k].get_array()),
+                                       value * factor)
+        np.testing.assert_allclose(np.asarray(meshes[6].get_array()), 0.0)
+        np.testing.assert_allclose(np.asarray(meshes[7].get_array()),
+                                   3.0 * factor)
+        np.testing.assert_allclose(np.asarray(meshes[8].get_array()), 0.0)
+        # One scale for the six forecast panels, another for the change.
+        for mesh in meshes[1:6]:
             np.testing.assert_allclose(mesh.norm.boundaries,
                                        meshes[0].norm.boundaries)
-        assert meshes[2].colorbar.extend == "both"
-        assert "γ = 0.1" in meshes[2].colorbar.ax.get_ylabel()
-        assert figure.axes[0].get_ylabel() == ""
+        for mesh in meshes[7:]:
+            np.testing.assert_allclose(mesh.norm.boundaries,
+                                       meshes[6].norm.boundaries)
+        assert meshes[5].colorbar.ax is figure.axes[9]
+        assert meshes[5].colorbar.ax.get_ylabel() == budget.FLUX_TERMS_LABEL
+        assert meshes[8].colorbar.ax is figure.axes[10]
+        assert meshes[8].colorbar.extend == "both"
+        assert "γ = 0.1" in meshes[8].colorbar.ax.get_ylabel()
+        # The forecast bar reaches over both forecast rows.
+        bar = figure.axes[9].get_position()
+        assert bar.height > 1.8 * figure.axes[0].get_position().height
         # As hovmoller.png, a gap under the title (not enlarged here).
         rect = figure.get_layout_engine().get()["rect"]
         assert rect[3] == pytest.approx(
@@ -494,10 +864,43 @@ class TestWaveFlowUnittest:
 
         np.testing.assert_allclose(symmetric["ticks"],
                                    [-3.0, -1.5, 0.0, 1.5, 3.0])
-        assert symmetric["levels"].size == 4 * budget.maps.BINS_PER_TICK + 1
+        assert symmetric["levels"].size == (
+            4 * budget.HOVMOLLER_BINS_PER_TICK + 1)
+        assert symmetric["levels"].size == 9
         assert sequential["levels"][0] == 0.0
         assert sequential["levels"][-1] >= np.percentile(np.abs(values), 99)
         assert sequential["cmap"].N == sequential["levels"].size - 1
+        # Symmetric scales are drawn on the lighter PiYG.
+        expected, _ = budget.maps.scale_cmap(symmetric["levels"], "PiYG")
+        np.testing.assert_allclose(symmetric["cmap"].colors,
+                                   expected.colors)
+
+    def test_lwa_scale_uses_fixed_colours(self) -> None:
+        r'''<A>cos(phi) bins of 5 m/s up to 40, dark brown beyond.'''
+        scale = budget._lwa_scale()
+
+        np.testing.assert_allclose(scale["levels"], np.arange(0, 41, 5))
+        np.testing.assert_allclose(scale["ticks"], np.arange(0, 41, 10))
+        assert scale["cmap"].N == 8
+        # White first, deep magenta last, interpolated along LWA_COLORS.
+        assert to_hex(scale["cmap"](0)) == "#ffffff"
+        assert to_hex(scale["cmap"](7)) == "#6d0749"
+        assert to_hex(scale["cmap"].get_over()) == "#230f0c"
+        assert to_hex(scale["cmap"].get_under()) == "#ffffff"
+        assert scale["norm"](np.array([12.0, 60.0])).tolist() == [2, 8]
+
+    def test_lwa_scale_reaches_60_for_both_runs(self) -> None:
+        r'''Suppression and induction runs reach 60 m/s; others keep 40.'''
+        blocking = budget._lwa_scale(budget._lwa_top("blocking"))
+        induction = budget._lwa_scale(budget._lwa_top("non_blocking"))
+        other = budget._lwa_scale(budget._lwa_top("other"))
+
+        np.testing.assert_allclose(blocking["levels"], np.arange(0, 61, 5))
+        np.testing.assert_allclose(blocking["ticks"], np.arange(0, 61, 10))
+        assert blocking["cmap"].N == 12
+        assert to_hex(blocking["cmap"](11)) == "#6d0749"
+        np.testing.assert_allclose(induction["levels"], blocking["levels"])
+        np.testing.assert_allclose(other["levels"], np.arange(0, 41, 5))
 
     def test_hovmoller_columns_pick_strongest_gamma(self) -> None:
         r'''The third column is the steered source of the largest gamma.'''
@@ -601,6 +1004,25 @@ class TestWaveFlowUnittest:
         for parser in parsers:
             assert parser.parse_args([]).n_top == 10
 
+    def test_hovmoller_band_defaults_to_box_latitudes(self) -> None:
+        r'''The Hovmoller band is 50-75 N, the latitudes of the box.'''
+        args = budget.build_parser().parse_args([])
+
+        assert args.hovmoller_band == [50.0, 75.0]
+        assert args.box == [0.0, 60.0, 50.0, 75.0]
+
+    def test_hovmoller_lines_weight_by_cosine(self) -> None:
+        r'''A uniform <A> is drawn as cos(phi), cos-weighted over 35-85 N.'''
+        field = _make_lwa(n_times=2).sel(init=INIT)["u_baro"]
+        keep = np.arange(LONGITUDE.size)
+        weights = np.cos(np.deg2rad(LATITUDE[1:]))
+
+        days, values = budget._hovmoller_lines(field, (35.0, 85.0), keep)
+
+        np.testing.assert_allclose(days, [0.0, 0.25])
+        np.testing.assert_allclose(
+            values, 15.0 * np.sum(weights ** 2) / weights.sum())
+
 
 # -----------------------------------------------------------
 # Error tests
@@ -620,6 +1042,47 @@ class TestWaveFlowErrors:
             export_multilevel.select_levels(np.array([50, 500, 1000]),
                                             [850.0])
 
+    def test_check_fields_rejects_rising_pressure_heights(self) -> None:
+        r'''z that does not fall with pressure is refused.'''
+        case = _make_full_case()
+        case["z"] = case["z"].isel(pressure=[2, 1, 0]).assign_coords(
+            pressure=case["pressure"].values)
+
+        with pytest.raises(export_multilevel.MultilevelCheckError,
+                           match="decrease"):
+            export_multilevel._check_fields(case)
+
+    def test_check_fields_rejects_humidity_in_g_per_kg(self) -> None:
+        r'''q above 1 is read as g kg-1 and refused.'''
+        case = _make_full_case()
+        case["q"] = case["q"] * 1000.0
+
+        with pytest.raises(export_multilevel.MultilevelCheckError,
+                           match="g kg-1"):
+            export_multilevel._check_fields(case)
+
+    def test_check_reference_rejects_another_z500(self) -> None:
+        r'''A z500 2 m away from dynamics_6hourly.nc is refused.'''
+        case = _make_full_case()
+
+        with pytest.raises(export_multilevel.MultilevelCheckError,
+                           match="z500"):
+            export_multilevel._check_reference(
+                case, _reference_for(case, 2.0), 0.05, 0.5)
+
+    def test_check_fields_rejects_era5_humidity_outside_range(
+            self,
+    ) -> None:
+        r'''An ERA5 q below -0.001 still means a wrong channel or units.'''
+        case = _make_full_case()
+        humidity = case["q"].values.copy()
+        humidity[0, 0, 1, 0, 0, 0] = -0.002
+        case["q"] = (case["q"].dims, humidity)
+
+        with pytest.raises(export_multilevel.MultilevelCheckError,
+                           match="q spans -0.002"):
+            export_multilevel._check_fields(case)
+
     def test_validate_state_rejects_tall_column(self) -> None:
         r'''A falwa column above the top level is rejected.'''
         zeros = np.zeros((3, 2, 4))
@@ -628,6 +1091,16 @@ class TestWaveFlowErrors:
             compute_lwa._validate_state(
                 np.array([-30.0, 30.0]), np.array([50.0, 500.0, 1000.0]),
                 zeros, zeros, zeros, 49, 1000.0)
+
+    def test_fine_grid_rejects_odd_factor(self) -> None:
+        r'''An odd refinement would move the model points off the grid.'''
+        with pytest.raises(ValueError, match="1 or even"):
+            compute_lwa._fine_grid(LONGITUDE, LATITUDE, 3)
+
+    def test_fine_grid_rejects_regional_longitudes(self) -> None:
+        r'''Refining needs longitudes all around the globe.'''
+        with pytest.raises(ValueError, match="global longitude"):
+            compute_lwa._fine_grid(LONGITUDE[:4], LATITUDE, 2)
 
     def test_compute_case_raises_on_failure(self) -> None:
         r'''A failing state stops compute_case unless skipped.'''
@@ -651,6 +1124,30 @@ class TestWaveFlowErrors:
         r'''hovmoller.png without a steered source is rejected.'''
         with pytest.raises(ValueError, match="No steered source"):
             budget._hovmoller_columns({})
+
+    def test_hovmoller_lines_reject_empty_band(self) -> None:
+        r'''A band between the grid latitudes is rejected.'''
+        field = _make_lwa(n_times=2).sel(init=INIT)["lwa"]
+
+        with pytest.raises(ValueError, match="No latitude"):
+            budget._hovmoller_lines(field, (46.0, 59.0),
+                                    np.arange(LONGITUDE.size))
+
+    def test_tm_text_raises_for_absent_source(self) -> None:
+        r'''A source without TM rows raises unless a stand-in is given.'''
+        diagnostics = _make_diagnostics()
+
+        with pytest.raises(KeyError, match="no absent rows"):
+            budget._tm_text(diagnostics, INIT, "absent")
+        assert budget._tm_text(diagnostics, INIT, "absent",
+                               missing="n/a") == "n/a"
+
+    def test_convergence_latitude_rejects_target_north_of_grid(
+            self,
+    ) -> None:
+        r'''No grid latitude at or north of the target is rejected.'''
+        with pytest.raises(ValueError, match="No grid latitude"):
+            budget._convergence_latitude(LATITUDE, 80.0)
 
     def test_require_flux_terms_names_compute_lwa(self) -> None:
         r'''LWA files without F1, F2 and F3 point to compute_lwa.'''
@@ -697,7 +1194,8 @@ class TestWaveFlowEdgeCases:
         r'''A peak below MIN_PEAK has no direction.'''
         assert budget._direction(1e-6, 1.0) == "none"
 
-    def test_falwa_zonal_state_stays_zonal(self) -> None:
+    @pytest.mark.parametrize("refine", [1, compute_lwa.DEFAULT_REFINE])
+    def test_falwa_zonal_state_stays_zonal(self, refine: int) -> None:
         r'''A zonal state gives zonal fields, I = 0 and a small <A>.'''
         pytest.importorskip("falwa")
         lat = np.linspace(-87.1875, 87.1875, 32)
@@ -715,7 +1213,8 @@ class TestWaveFlowEdgeCases:
             shape).copy()
 
         out = compute_lwa.falwa_terms(lon, lat, plev, u, np.zeros(shape),
-                                      np.clip(t, 200.0, None))
+                                      np.clip(t, 200.0, None),
+                                      refine=refine)
 
         for name in compute_lwa.OUTPUT_FIELDS:
             values = np.asarray(out[name], dtype=float)
@@ -727,10 +1226,12 @@ class TestWaveFlowEdgeCases:
         np.testing.assert_allclose(
             sum(out[f"zonal_flux_f{k}"] for k in (1, 2, 3)),
             out["zonal_flux"], rtol=1e-12, atol=1e-12)
-        # falwa's Qref on the 5.625-degree grid sits 3-10 % of the q
-        # range from a monotonic q, leaving <A> of a few m/s for a zonal
-        # state (5.65 m/s at 31 N), not 0.
+        # falwa's Qref on the 5.625-degree grid (refine = 1) sits 3-10 %
+        # of the q range from a monotonic q, leaving <A> of a few m/s
+        # for a zonal state (5.65 m/s at 31 N), not 0; on the grid
+        # refined by 4 the floor is at most 0.37 m/s north of 30 N.
         north = np.asarray(out["lwa"])[lat > 30.0]
+        assert out["lwa"].shape == (lat.size, lon.size)
         assert np.nanmin(north) >= 0.0
-        assert np.nanmax(north) < 10.0
+        assert np.nanmax(north) < (10.0 if refine == 1 else 1.0)
 

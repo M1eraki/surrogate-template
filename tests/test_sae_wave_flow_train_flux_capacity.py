@@ -43,7 +43,8 @@ WINTER_DATES = pd.DatetimeIndex(pd.to_datetime(
 )).as_unit("ns")
 # A of the stand-in on those days: days since BASE, modulo 40.
 WINTER_LWA = np.array([6.0, 7.0, 8.0, 9.0, 34.0, 35.0, 36.0, 37.0])
-SETTINGS = {"store": "store.zarr", "kmax": 21, "dz": 1000.0}
+SETTINGS = {"store": "store.zarr", "kmax": 21, "dz": 1000.0,
+            "refine": flux.compute_lwa.DEFAULT_REFINE, "npart": "default"}
 # Labels of the default locations on the test grid (columns every 45
 # deg): each point named by its nearest grid point, then the box.
 LOCATION_LABELS = ["0°E, 45°N (nearest to 15°E, 45°N)",
@@ -100,6 +101,8 @@ def _fake_terms(
         t: np.ndarray,
         kmax: int,
         dz: float,
+        refine: int = 4,
+        npart: int | None = None,
 ) -> dict:
     r'''Stand-in for falwa_terms: A = top u modulo 40, F on a parabola.
 
@@ -130,14 +133,18 @@ def _patch_inputs(
         store: xr.Dataset,
         terms: object = _fake_terms,
 ) -> dict:
-    r'''Serve the store and the stand-in terms; count their use.'''
-    counts = {"terms": 0}
+    r'''Serve the store and the stand-in terms; count their use.
+
+    ``grids`` collects the ``(refine, npart)`` the terms were given.
+    '''
+    counts = {"terms": 0, "grids": set()}
 
     def _open(path: Path) -> tuple[xr.Dataset, str]:
         return store, "truth"
 
     def _terms(*args: object) -> dict:
         counts["terms"] += 1
+        counts["grids"].add(tuple(args[8:]))
         return terms(*args)
 
     monkeypatch.setattr(flux.single, "_open_analysis", _open)
@@ -222,6 +229,7 @@ class TestTrainFluxCapacityFunctional:
                      flux.FIT_FILE, flux.FIGURE_FILE, flux.RECORD_FILE):
             assert (out / name).is_file()
         assert counts["terms"] == 4 * len(WINTER_DATES)
+        assert counts["grids"] == {(flux.compute_lwa.DEFAULT_REFINE, None)}
         n_points = len(flux.DEFAULT_LONGITUDES) + 1
         assert len(table) == n_points * len(WINTER_DATES)
         assert table["location"].unique().tolist() == LOCATION_LABELS
@@ -291,6 +299,25 @@ class TestTrainFluxCapacityFunctional:
         assert reused == 32
         assert counts["terms"] == 64
 
+    def test_main_passes_and_records_the_falwa_grid(
+            self,
+            monkeypatch: pytest.MonkeyPatch,
+            tmp_path: Path,
+    ) -> None:
+        r'''--refine and --npart reach falwa and the cache attributes.'''
+        _make_catalog(tmp_path)
+        counts = _patch_inputs(monkeypatch, _make_store())
+
+        flux.main(_run_args(tmp_path, "--refine", "1", "--npart", "65"))
+
+        assert counts["grids"] == {(1, 65)}
+        with xr.open_dataset(tmp_path / "out" / flux.CACHE_FILE) as stored:
+            attrs = dict(stored.attrs)
+        assert (attrs["refine"], attrs["npart"]) == (1, "65")
+        record = json.loads((tmp_path / "out" / flux.RECORD_FILE)
+                            .read_text())
+        assert record["arguments"]["refine"] == 1
+
 
 # -----------------------------------------------------------
 # Unit tests
@@ -310,6 +337,8 @@ class TestTrainFluxCapacityUnittest:
         assert args.box == [0.0, 60.0, 50.0, 75.0]
         assert args.average_days == 4
         assert (args.kmax, args.dz, args.n_bins) == (21, 1000.0, 8)
+        assert (args.refine, args.npart) == (
+            flux.compute_lwa.DEFAULT_REFINE, None)
 
     def test_winter_days_keep_djf_days_with_their_event(
             self,
@@ -652,6 +681,39 @@ class TestTrainFluxCapacityErrors:
 
         with pytest.raises(ValueError, match="--overwrite"):
             flux.main(_run_args(tmp_path, "--kmax", "10"))
+
+    def test_load_cache_counts_an_old_cache_as_refine_one(
+            self,
+            tmp_path: Path,
+    ) -> None:
+        r'''A cache without refine is refine 1: kept at 1, refused at 4.'''
+        new = tmp_path / flux.CACHE_FILE
+        path = tmp_path / "old_cache.nc"
+        flux.write_cache(_make_cache(WINTER_DATES[:2]), new, SETTINGS)
+        with xr.open_dataset(new) as stored:
+            old = stored.load()
+        del old.attrs["refine"], old.attrs["npart"]
+        old.to_netcdf(path)
+
+        kept = flux.load_cache(path, {**SETTINGS, "refine": 1})
+
+        assert kept is not None
+        with pytest.raises(ValueError, match="refine"):
+            flux.load_cache(path, SETTINGS)
+
+    def test_validate_args_rejects_an_odd_refine(self) -> None:
+        r'''--refine 3 raises ValueError before falwa runs.'''
+        args = flux.build_parser().parse_args(["--refine", "3"])
+
+        with pytest.raises(ValueError, match="--refine"):
+            flux._validate_args(args)
+
+    def test_validate_args_rejects_zero_npart(self) -> None:
+        r'''--npart 0 raises ValueError before falwa runs.'''
+        args = flux.build_parser().parse_args(["--npart", "0"])
+
+        with pytest.raises(ValueError, match="--npart"):
+            flux._validate_args(args)
 
 
 # -----------------------------------------------------------

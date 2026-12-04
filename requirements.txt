@@ -23,6 +23,7 @@ zarr<3
 tensorstore
 einops
 scipy
+openTSNE       # t-SNE of evaluation/sae/plot_blocking_z500_tsne.py
 tqdm
 rich
 

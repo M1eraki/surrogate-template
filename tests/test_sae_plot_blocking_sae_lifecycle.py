@@ -510,7 +510,11 @@ class TestLifecycleFiguresUnittest:
         assert [axis.get_title() for axis in maps[:3]] == [
             "Day −1", "Day 0", "Day +1",
         ]
-        assert maps[0].title.get_fontsize() == figures.Z500_LABEL_SIZE
+        assert maps[0].title.get_fontsize() == figures.Z500_PANEL_TITLE_SIZE
+        assert all(axis.get_title() == "" for axis in maps[3:])
+        assert all(axis.title.get_fontweight() == "bold" for axis in maps[:3])
+        assert all(axis.collections[0].cmap.name == figures.DIVERGING_CMAP for axis in maps)
+        assert len(figure.texts) == 4
         for index, bar in enumerate(bars):
             upper = maps[6 * index].get_position(original=True)
             lower = maps[6 * index + 3].get_position(original=True)

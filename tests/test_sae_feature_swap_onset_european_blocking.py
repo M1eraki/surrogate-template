@@ -323,6 +323,71 @@ class TestOnsetSwapFunctional:
             "Forecasts from Day −1 of blocking events (2020-02-01 00 UTC)",
         ]
 
+    def test_run_sweep_draws_one_gamma_per_feature(
+            self,
+            tmp_path: pathlib.Path,
+            monkeypatch: pytest.MonkeyPatch,
+    ) -> None:
+        r'''Random draws reach the forecasts per feature, and are kept.'''
+        monkeypatch.setattr(onset.blocking, "compute_daily_diagnostics",
+                            _fake_diagnostics)
+        monkeypatch.setattr(onset.blocking, "calculate_z500_anomaly",
+                            lambda field, clim: field - BLOCKED_ABOVE)
+        args = onset.build_parser().parse_args([
+            "--init-group", "blocking", "--random-gammas", "0.01", "0.1",
+            "--n-random", "2", "--variants", "swap", "amplify",
+            "--weaken", "scale", "--max-lead-days", "3", "--dpi", "30",
+            "--no-init-maps",
+        ])
+        init = pd.Timestamp("2020-02-01")
+        baseline = {init: {"analysis": _make_daily(init, ONSET_VALUES),
+                           "original": _make_daily(init, ONSET_VALUES)}}
+        roles = onset.fswap.swap_roles({"red": [1, 2], "blue": [3]},
+                                       "blocking")
+        calls = []
+
+        def forecast(
+                init: pd.Timestamp,
+                amplify: list[int],
+                zero: Optional[list[int]],
+                gamma: np.ndarray,
+                zero_gamma: Optional[np.ndarray] = None,
+        ) -> tuple[xr.DataArray, dict]:
+            r'''Record the gammas; the amplified forecasts do not block.'''
+            calls.append((zero, np.asarray(gamma), zero_gamma))
+            return _make_daily(init, [5400.0] * 4), {}
+
+        onset.run_sweep(args, roles, [init], baseline, forecast, None,
+                        np.ones(512, dtype=bool), tmp_path)
+
+        draws = onset.random_gamma_draws(1, 2, 0.01, 0.1, 2)
+        assert len(calls) == 4
+        for (zero, gamma, zero_gamma), draw in zip(calls[:2], draws):
+            assert zero == [1, 2]
+            np.testing.assert_allclose(gamma, draw["amplify"])
+            np.testing.assert_allclose(zero_gamma, draw["zero"])
+        for (zero, gamma, zero_gamma), draw in zip(calls[2:], draws):
+            assert zero is None and zero_gamma is None
+            np.testing.assert_allclose(gamma, draw["amplify"])
+        table = pd.read_csv(tmp_path / onset.RANDOM_GAMMAS_FILE)
+        assert table.groupby("source")["role"].apply(list).to_dict() == {
+            "amplify,random=1": ["amplified"],
+            "amplify,random=2": ["amplified"],
+            "swap,random=1": ["amplified", "weakened", "weakened"],
+            "swap,random=2": ["amplified", "weakened", "weakened"],
+        }
+        parameters = json.loads(
+            (tmp_path / "run_parameters.json").read_text(),
+        )
+        first = parameters["settings"][0]
+        assert first["source"] == "swap,random=1"
+        assert first["gamma"] == pytest.approx(
+            float(draws[0]["amplify"].mean()))
+        np.testing.assert_allclose(first["amplified_gammas"],
+                                   draws[0]["amplify"])
+        np.testing.assert_allclose(first["weakened_gammas"], draws[0]["zero"])
+        assert "weakened_gammas" not in parameters["settings"][2]
+
     def test_select_inits_reads_days_csv(
             self,
             tmp_path: pathlib.Path,
@@ -638,6 +703,79 @@ class TestOnsetSwapUnittest:
         assert args.gammas == [1.0]
         assert args.variants == ["swap"]
 
+    def test_random_gamma_draws_repeat_with_the_seed(self) -> None:
+        r'''One seed gives the same gammas, all within the range.'''
+        first = onset.random_gamma_draws(10, 3, 0.01, 0.1, 4, seed=7)
+        again = onset.random_gamma_draws(10, 3, 0.01, 0.1, 4, seed=7)
+        other = onset.random_gamma_draws(10, 3, 0.01, 0.1, 4, seed=8)
+
+        for one, two, three in zip(first, again, other):
+            np.testing.assert_array_equal(one["amplify"], two["amplify"])
+            np.testing.assert_array_equal(one["zero"], two["zero"])
+            assert not np.allclose(one["amplify"], three["amplify"])
+        values = np.concatenate([draw["amplify"] for draw in first])
+        assert values.min() >= 0.01
+        assert values.max() <= 0.1
+        assert np.unique(values).size == values.size
+
+    def test_random_settings_name_draws_by_variant(self) -> None:
+        r'''swap and amplify per draw, mean gamma; zero once with 0.'''
+        draws = onset.random_gamma_draws(2, 1, 0.0, 0.2, 2)
+
+        settings = onset.random_settings(draws, ["swap", "amplify", "zero"])
+
+        assert [label for label, _, _ in settings] == [
+            "swap,random=1", "swap,random=2", "amplify,random=1",
+            "amplify,random=2", "zero"]
+        assert settings[1][1] == pytest.approx(
+            float(np.mean(draws[1]["amplify"])))
+        assert [zeroed for _, _, zeroed in settings] == [
+            True, True, False, False, True]
+
+    def test_sweep_plan_shares_a_draw_between_variants(self) -> None:
+        r'''Draw k is the same in swap and amplify, one gamma a feature.'''
+        args = onset.build_parser().parse_args([
+            "--random-gammas", "0.01", "0.1", "--n-random", "2",
+            "--variants", "swap", "amplify",
+        ])
+        roles = onset.fswap.swap_roles({"red": [1, 2], "blue": [3]},
+                                       "non_blocking")
+
+        settings, draws = onset._sweep_plan(args, roles)
+
+        assert len(settings) == 4
+        assert sorted(draws) == ["amplify,random=1", "amplify,random=2",
+                                 "swap,random=1", "swap,random=2"]
+        assert draws["swap,random=2"] is draws["amplify,random=2"]
+        assert draws["swap,random=1"]["amplify"].shape == (2,)
+        assert draws["swap,random=1"]["zero"].shape == (1,)
+
+    def test_run_tag_marks_random_gammas(self) -> None:
+        r'''Random gammas get their own directory, seed when not default.'''
+        roles = onset.fswap.swap_roles({"red": [1, 2], "blue": [3]},
+                                       "blocking")
+        base = "lead1_from-blocking-day-minus1_amplify-blue1_zero-red2_region"
+        options = ["--init-group", "blocking", "--random-gammas", "0.01",
+                   "0.1"]
+
+        tag = onset._run_tag(onset.build_parser().parse_args(options),
+                             roles)
+        seeded = onset._run_tag(onset.build_parser().parse_args(
+            [*options, "--random-seed", "3"]), roles)
+
+        assert tag == f"{base}_randgamma0.01-0.1_n5"
+        assert seeded == f"{base}_randgamma0.01-0.1_n5_seed3"
+
+    def test_validate_args_accept_random_gammas(self) -> None:
+        r'''A range from 0 up and draws >= 1 pass; scale up to HIGH 1.'''
+        args = onset.build_parser().parse_args([
+            "--random-gammas", "0", "1", "--weaken", "scale",
+        ])
+
+        onset._validate_args(args)
+
+        assert args.random_gammas == [0.0, 1.0]
+
 
 # -----------------------------------------------------------
 # Error tests
@@ -662,6 +800,12 @@ class TestOnsetSwapErrors:
             ({"weaken": "scale", "gammas": [0.5, 1.5]}, "must be <= 1"),
             ({"weaken": "scale", "variants": ["swap", "zero"]},
              "zero-only control"),
+            ({"random_gammas": [0.2, 0.1]}, "LOW <= HIGH"),
+            ({"random_gammas": [-0.1, 0.1]}, "LOW <= HIGH"),
+            ({"random_gammas": [0.1, float("inf")]}, "LOW <= HIGH"),
+            ({"random_gammas": [0.1, 0.2], "n_random": 0}, "n-random"),
+            ({"weaken": "scale", "random_gammas": [0.5, 1.5]},
+             "HIGH of --random-gammas"),
         ],
     )
     def test_validate_args(self, changes: dict, match: str) -> None:

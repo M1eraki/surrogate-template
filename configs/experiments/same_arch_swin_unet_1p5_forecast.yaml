@@ -1,0 +1,45 @@
+# @package _global_
+# Deterministic forecast with the 1.5 degree Swin U-Net (d=512).
+# The pipelines drop the south-pole row before the network and
+# restore it by linear extrapolation, so the output store keeps the
+# full 240 x 121 grid of the input data.
+defaults:
+  - override /data: same_arch_det_1p5
+  - override /pre_pipeline: same_arch_det_1p5
+  - override /post_pipeline: same_arch_det_1p5
+  - override /network: same_arch_swin_unet_1p5
+  - override /inference_module: same_arch_det
+  - _self_
+
+exp_name: same_arch_swin_unet_1p5_forecast
+ckpt_path: data/models/same_arch_det_train_240_121/best.ckpt
+
+io:
+  data_path: ${data.test_path}
+  state_variables: ${data.state_variables}
+  auxiliary_path: ${data.auxiliary_path}
+  auxiliary_variables: ${data.auxiliary_variables}
+  forcing_path: null
+  forcing_variables: null
+  store_path: data/forecasts/${exp_name}/forecast.zarr
+  recreate_store: false
+  restart: false
+
+batch_size: 8
+num_workers: 4
+n_in_steps: 1
+n_out_steps: 1
+ensemble_size: 1
+# One state is 15 MB at 240 x 121; a 10-day forecast stored every
+# 6 h takes about 0.6 GB per initialisation. Four inits a day (as the
+# 5.625 degree forecasts) keep one year at about 900 GB; raise
+# n_store_freq to thin the leads, or set init_freq=12h to halve it.
+n_store_freq: 1
+init_freq: 6h
+step_freq: 6h
+lead_time: 10D
+
+trainer:
+  accelerator: gpu
+  devices: 1
+  precision: bf16-mixed

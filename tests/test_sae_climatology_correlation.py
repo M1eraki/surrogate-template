@@ -265,9 +265,11 @@ class TestClimatologyCorrelationFunctional:
             table, "test", tmp_path / "corr.png", dpi=60,
         )
 
-        assert [axis.get_title() for axis in figure.axes[:2]] == [
-            "#1", "#2",
+        assert [axis.get_title(loc="left") for axis in figure.axes] == [
+            "(a) #1", "(b) #2", "(c) #1", "(d) #2",
         ]
+        assert figure._suptitle is None
+        assert len(figure.legends) == 1
         assert len(figure.axes[0].get_lines()) == 1 + 1
         assert len(figure.axes[2].patches) == 1
         assert (tmp_path / "corr.png").exists()

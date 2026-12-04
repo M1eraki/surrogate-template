@@ -462,25 +462,32 @@ class TestOnsetCompositesUnittest:
         # Text of 13 pt or more stays at 7 pt or more at 7.2 in.
         assert onset.OVERVIEW_TICK_SIZE * 7.2 / width >= 6.9
         assert len(figure.axes) == 2 + 20 + 2
-        assert [axis.get_title() for axis in maps].count(
-            onset.Z500_TITLE) == 2
+        assert sum(axis.get_title().endswith(onset.Z500_TITLE)
+                   for axis in maps) == 2
         lefts = sorted({round(axis.get_position().x0, 6) for axis in maps})
         assert len(lefts) == 1 + onset.OVERVIEW_COLUMNS
         first_column = [axis for axis in maps
                         if round(axis.get_position().x0, 6) == lefts[0]]
         assert [axis.get_title() for axis in first_column] == [
-            onset.Z500_TITLE, onset.Z500_TITLE,
+            f"(Aa) {onset.Z500_TITLE}", f"(Ba) {onset.Z500_TITLE}",
         ]
         rows = sorted({round(axis.get_position().y0, 6) for axis in maps})
         assert len(rows) == 4
         features = [axis.get_title() for axis in maps
-                    if axis.get_title() != onset.Z500_TITLE]
-        assert features == [f"#{feature}" for feature in range(20)]
+                    if not axis.get_title().endswith(onset.Z500_TITLE)]
+        assert features == [
+            f"({group}{chr(ord('b') + rank)}) #{offset + rank}"
+            for group, offset in (("A", 0), ("B", 10))
+            for rank in range(10)
+        ]
         labels = [text for text in figure.texts if "Day" in text.get_text()]
         assert [text.get_text() for text in labels] == [
-            "Blocking events\nDay −1", "Non-blocking controls\nDay −1",
+            "(A) Blocking Day -1", "(B) Non-blocking Day -1",
         ]
         assert all(text.get_fontweight() == "bold" for text in labels)
+        assert all(text.get_rotation() == 0 for text in labels)
+        for label, axis in zip(labels, first_column):
+            assert label.get_position()[1] > axis.get_position().y1
         assert (tmp_path / "overview.png").is_file()
 
     def test_plot_feature_overview_scales_each_map_to_its_maximum(
@@ -499,7 +506,8 @@ class TestOnsetCompositesUnittest:
         )
         plt.close(figure)
 
-        maps = {axis.get_title(): axis for axis in _map_axes(figure)}
+        maps = {axis.get_title().split(") ", 1)[-1]: axis
+                for axis in _map_axes(figure)}
         for title in ("#0", "#1"):
             mesh = maps[title].collections[0]
             assert float(np.nanmax(mesh.get_array())) == pytest.approx(1.0)

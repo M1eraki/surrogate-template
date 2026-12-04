@@ -11,6 +11,8 @@ from types import SimpleNamespace
 
 # External modules
 import pandas as pd
+import numpy as np
+import matplotlib.pyplot as plt
 import pytest
 
 # Internal modules
@@ -135,6 +137,87 @@ class TestEventLeadFunctional:
         assert summary["event_name"].tolist() == [
             "Spring case", "Autumn case",
         ]
+
+    def test_global_main_defaults_to_four_forecast_leads(
+            self, tmp_path, monkeypatch,
+    ) -> None:
+        dataset = _DatasetStub()
+        calls = []
+
+        def process(event, args, *rest, **options):
+            calls.append((args.lead_days, options["plotter"]))
+            return []
+
+        monkeypatch.setattr(events, "OUTPUT_DIR", tmp_path)
+        monkeypatch.setattr(leads, "load_resources", lambda: {
+            "dataset": dataset, "state_key": "truth", "model": None,
+            "sae": None, "mean": None, "scale": 1.,
+            "token_lon": None, "token_lat": None,
+        })
+        monkeypatch.setattr(leads, "_process_event", process)
+        events.main(["--global-map", "--event-ids", "1"])
+        assert calls == [([1, 3, 5, 7], events._plot_event_leads)]
+        assert dataset.closed
+
+    def test_global_forecasts_and_cache_replot(
+            self, tmp_path, monkeypatch,
+    ) -> None:
+        """Only rank one and forecasts affect the three plotted scales."""
+        lon = np.arange(64) * 5.625
+        lat = np.linspace(-87.1875, 87.1875, 32)
+        days = [1, 3, 5, 7]
+        valid = np.array(["2020-01-16", "2020-01-18", "2020-01-20",
+                          "2020-01-22"], dtype="datetime64[ns]")
+        shape = (4, 64, 32)
+        base = np.broadcast_to(np.linspace(0., .6, 32), shape).copy()
+        feature_maps = np.stack([base, base + 1000.])
+        fields = {
+            "t2m_forecast": base * 100. - 30.,
+            "z500_forecast": 5000. + base * 1000.,
+            "t2m_truth": np.full(shape, 10000.),
+            "z500_truth": np.full(shape, 10000.),
+        }
+        args = events.build_parser().parse_args(["--global-dpi", "30"])
+        output = tmp_path / "case_global.png"
+        fig = events.plot_global_forecasts(
+            events.EVENTS.iloc[0], days, valid, feature_maps, fields,
+            lon, lat, args, output, "Winter case",
+            [[5] * 4, [9] * 4],
+        )
+        maps = [axis for axis in fig.axes if axis.get_title(loc="left")]
+        bars = [axis._colorbar for axis in fig.axes
+                if hasattr(axis, "_colorbar")]
+        assert len(maps) == 12 and len(bars) == 3
+        assert [bar.cmap.name for bar in bars] == [
+            "YlGnBu", "RdBu_r", "cividis",
+        ]
+        assert bars[0].vmax == pytest.approx(.6)
+        assert bars[1].vmax < 100. and bars[2].vmax < 7000.
+        assert all(obj.get_gid() != "zero_activation"
+                   for axis in maps for obj in axis.collections)
+        assert [axis.get_title(loc="left") for axis in maps[:4]] == [
+            "(a) Lead 1 d", "(b) Lead 3 d", "(c) Lead 5 d", "(d) Lead 7 d",
+        ]
+        cache = output.with_suffix(".npz")
+        with np.load(cache, allow_pickle=False) as data:
+            np.testing.assert_array_equal(data["feature_maps"], base)
+            np.testing.assert_array_equal(data["t2m_forecast"], fields["t2m_forecast"])
+            np.testing.assert_array_equal(data["z500_forecast"], fields["z500_forecast"])
+            assert data["feature_ids"].tolist() == [5] * 4
+        original = cache.read_bytes()
+        plt.close(fig)
+
+        def no_model():
+            raise AssertionError("Replot must not load a forecast model")
+
+        monkeypatch.setattr(leads, "load_resources", no_model)
+        events.main(["--replot-dir", str(tmp_path), "--output-dir",
+                     str(tmp_path / "redrawn"), "--global-dpi", "30"])
+        expected = leads._output_path(
+            events.EVENTS.iloc[0], days, True, tmp_path / "redrawn",
+        )
+        assert expected.is_file()
+        assert cache.read_bytes() == original
 
 
 # -----------------------------------------------------------

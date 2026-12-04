@@ -142,9 +142,13 @@ class TestLeadingCoverageFunctional:
 
         maps = figure.axes[:3] + figure.axes[3:6]
         lines = figure.axes[6]
-        assert [axis.get_title() for axis in maps[:3]] == [
-            "#1 (1st)", "#2 (2nd)", "#3 (3rd)",
+        assert [axis.get_title(loc="left") for axis in maps] == [
+            "(a) #1 (1st)", "(b) #2 (2nd)", "(c) #3 (3rd)",
+            "(d) #1 (1st)", "(e) #2 (2nd)", "(f) #3 (3rd)",
         ]
+        assert lines.get_title(loc="left") == "(g) Global coverage"
+        assert figure._suptitle is None
+        assert all(axis._left_title.get_fontweight() == "bold" for axis in maps)
         assert len(lines.get_lines()) == 3
         assert len(figure.axes) == 6 + 1 + 6
         assert (tmp_path / "leading.png").exists()
@@ -154,23 +158,27 @@ class TestLeadingCoverageFunctional:
             self,
             tmp_path: pathlib.Path,
     ) -> None:
-        r'''Two features: 4 x 4 maps, one bar per row, season titles.'''
+        r'''Three inputs show only two features, without sample counts.'''
         rng = np.random.default_rng(seed=19921225)
         lon, lat = leading.patch_edges()
-        mean = rng.random((4, 2, 32, 16))
+        mean = rng.random((4, 3, 32, 16))
         mean[2, 0] *= 3.0
 
         figure = leading.plot_seasonal_maps(
-            ["#1 (1st)", "#2 (2nd)"], mean, rng.random((4, 2, 32, 16)),
+            ["#1 (1st)", "#2 (2nd)", "#3 (3rd)"],
+            mean, rng.random((4, 3, 32, 16)),
             np.array([364, 368, 368, 364]), lon, lat, "test",
             tmp_path / "seasonal.png", dpi=60,
         )
 
         maps, bars = figure.axes[:16], figure.axes[16:]
-        assert [axis.get_title() for axis in maps[:4]] == [
-            "DJF (364 times)", "MAM (368 times)", "JJA (368 times)",
-            "SON (364 times)",
+        assert [axis.get_title(loc="left") for axis in maps[:4]] == [
+            "(a) DJF", "(b) MAM", "(c) JJA", "(d) SON",
         ]
+        assert maps[-1].get_title(loc="left") == "(p) SON"
+        assert figure._suptitle is None
+        assert not any("n =" in text.get_text() or "#3" in text.get_text()
+                       for axis in maps for text in axis.texts)
         assert len(bars) == 4
         assert bars[0]._colorbar.vmax == pytest.approx(mean[:, 0].max())
         assert bars[1]._colorbar.vmax == pytest.approx(1.0)
