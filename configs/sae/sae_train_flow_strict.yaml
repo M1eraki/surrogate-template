@@ -1,0 +1,25 @@
+# @package _global_
+# SAE on the flow_train_003 cache (first and last Euler step pooled),
+# with the strict GraphCast recipe and schedule of the deterministic
+# layer7_graphcast_strict/dict_m8192_k128.
+# Entry point:
+#   python -m MyModel.interpret.train_sae \
+#       --config-name sae/sae_train_flow_strict
+defaults:
+  - sae_train_graphcast_strict
+  - _self_
+
+cache_dir: data/sae/layer${layer_index}_flow003_strict
+exp_name: "sae_l${layer_index}_m${sae.n_dict}_k${sae.k}_flow003_strict"
+
+# Same schedule as the deterministic m8192_k128 run: lr scaled as
+# 1e-4 * sqrt(4096 / n_dict), 10 % warmup, 3.2M steps of 128 tokens
+# (about 6.8 passes over the doubled flow cache).
+lr: 7.0711e-05
+total_steps: 3200000
+warmup_steps: 320000
+val_every: 5000
+
+sae:
+  n_dict: 8192
+  k: 128

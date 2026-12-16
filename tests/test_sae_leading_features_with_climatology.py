@@ -33,18 +33,28 @@ def test_native_composition_keeps_values_and_continuous_letters(tmp_path: Path):
         times, lon, lat, source, tmp_path / "combined.png", dpi=30,
     )
     try:
-        left, right = fig.subfigs
-        assert len(fig.axes) == 13
-        assert len(left.axes) == 9  # four maps, coverage, four colour bars
+        left, right, coverage_block = fig.subfigs
+        coverage_axis = coverage_block.axes[0]
+        assert len(fig.axes) == 9
+        assert len(left.axes) == 4  # two mean maps and their colour bars
         assert len(right.axes) == 4
-        assert left.axes[4].get_title(loc="left") == "(e) Global coverage"
+        assert coverage_axis.get_subplotspec().rowspan.stop - coverage_axis.get_subplotspec().rowspan.start == 1
+        assert not any("Firing" in text.get_text() for axis in left.axes for text in axis.texts)
+        assert coverage_axis.get_title(loc="left") == "(g) Global coverage"
         assert [a.get_title(loc="left") for a in right.axes] == [
-            "(f) #1 (1st)", "(g) #2 (2nd)", "(h) #1 (1st)", "(i) #2 (2nd)",
+            "(c) #1 (1st)", "(d) #2 (2nd)", "(e) #1 (1st)", "(f) #2 (2nd)",
         ]
-        np.testing.assert_array_equal(left.axes[4].lines[0].get_ydata(), coverage[:, 0])
+        np.testing.assert_array_equal(coverage_axis.lines[0].get_ydata(), coverage[:, 0])
         np.testing.assert_allclose(right.axes[0].lines[0].get_xdata(), [0.3, -0.5])
         assert right.axes[0].yaxis_inverted()
         assert right.axes[0].get_yscale() == "log"
+        fig.canvas.draw()
+        renderer = fig.canvas.get_renderer()
+        assert coverage_axis.get_tightbbox(renderer).y1 < min(a.get_tightbbox(renderer).y0 for a in right.axes[2:])
+        assert right.axes[0].get_tightbbox(renderer).y1 < min(a.get_tightbbox(renderer).y0 for a in left.axes[:2])
+        assert right.axes[0].get_xticklabels()[0].get_fontsize() >= 40
+        assert right.axes[0].lines[0].get_linewidth() >= 5
+        assert fig.legends[0].get_texts()[0].get_fontsize() >= 40
         assert fig._suptitle is None
         pd.testing.assert_frame_equal(source, original)
         assert (tmp_path / "combined.png").exists()

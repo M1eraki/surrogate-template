@@ -179,7 +179,7 @@ class TestDominantGroupsFunctional:
             "#5 (r6)", "#2 (r3)", "2 others",
         ]
         assert len(months.patches) == 3 * 12
-        assert months.get_legend().get_title().get_text() == "2nd feature"
+        assert months.get_legend() is None
         assert (tmp_path / "groups.png").exists()
         plt.close(figure)
 
@@ -187,7 +187,7 @@ class TestDominantGroupsFunctional:
             self,
             tmp_path: pathlib.Path,
     ) -> None:
-        r'''Positions 1 and 2: two rows, each labelled, own legend.'''
+        r'''Positions 1 and 2: two labelled rows without legends.'''
         times = _make_times([5, 2, 5, 5], second=[1, 1, 3, 1])
         table = pd.concat([
             groups.group_table(times, np.arange(1, 7), position)
@@ -206,9 +206,8 @@ class TestDominantGroupsFunctional:
         assert [text.get_text() for text in bars_2.texts][-1] == (
             "2nd position"
         )
-        assert months_2.get_legend().get_title().get_text() == (
-            "2nd feature"
-        )
+        assert months_1.get_legend() is None
+        assert months_2.get_legend() is None
         assert [tick.get_text() for tick in bars_2.get_xticklabels()] == [
             "#1 (r2)", "#3 (r4)",
         ]

@@ -1,0 +1,15 @@
+# @package _global_
+# Dedicated raw test activations for FVE. Never replace the two training steps.
+defaults:
+  - sae_cache_flow_strict
+  - _self_
+
+split: test
+splits: [test]
+out_dir: data/flow_sae/layer${layer_index}_flow003_strict/all_steps
+euler_steps: [0, 1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15, 16, 17, 18, 19, 20, 21, 22, 23, 24]
+exp_name: "test_all_steps_l${layer_index}_flow003_${now:%Y-%m-%d}_${now:%H-%M-%S}"
+log_every: 10
+hydra:
+  run:
+    dir: data/flow_sae/runs/${exp_name}

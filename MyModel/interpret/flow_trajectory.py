@@ -26,12 +26,16 @@ pseudo-time of that grid, so this module provides
   normalised activations ``x = (h - mean(h)) / ||h - mean(h)||`` per
   pseudo-time step, enough to split their variance exactly into a
   between-step part and, within each step, token, weather and noise
-  parts.
+  parts, overall and per channel;
+* :class:`TrajectoryGram` and :func:`trajectory_statistics`, the mean
+  inner products of the same vector (snapshot, seed, token) at every
+  pair of steps, which measure how much one token's activation moves
+  along its own trajectory.
 '''
 
 # System modules
 import logging
-from typing import Callable, Dict, Optional, Tuple
+from typing import Callable, Dict, List, Optional, Tuple
 
 # External modules
 import numpy as np
@@ -46,10 +50,12 @@ main_logger = logging.getLogger(__name__)
 
 __all__ = [
     "TimestepMoments",
+    "TrajectoryGram",
     "euler_time_grid",
     "euler_trajectory",
     "flow_condition_and_residual",
     "interpolant_state",
+    "trajectory_statistics",
 ]
 
 
@@ -328,6 +334,118 @@ def _relative_log_scale(variance: np.ndarray) -> np.ndarray:
     return log_scale - log_scale.mean(axis=-1, keepdims=True)
 
 
+def _dispersion_and_floor(
+        variance: np.ndarray,
+        half_variance: np.ndarray,
+) -> Tuple[np.ndarray, np.ndarray]:
+    r'''
+    Return the channel-scale dispersion per step and its sampling floor.
+
+    With ``r_ki`` the log standard deviation of channel ``i`` at step
+    ``k`` relative to its channel mean, the dispersion is
+    ``std_i(r_ki - mean_k r_ki)``: how far the relative channel scales
+    of a step lie from their average over steps.  The floor is
+    ``std_i(r1_ki - r2_ki) / 2`` from the two halves of the snapshots,
+    the sampling spread of the full-sample ``r_ki``.
+
+    Parameters
+    ----------
+    variance : np.ndarray
+        Channel variances ``(steps, channels)``.
+    half_variance : np.ndarray
+        Channel variances of the halves ``(steps, 2, channels)``.
+
+    Returns
+    -------
+    Tuple[np.ndarray, np.ndarray]
+        Dispersion and floor, each ``(steps,)``.
+
+    Examples
+    --------
+    >>> variance = np.ones((2, 3))
+    >>> _dispersion_and_floor(variance, np.ones((2, 2, 3)))[0].tolist()
+    [0.0, 0.0]
+    '''
+    log_scale = _relative_log_scale(variance)
+    dispersion = (log_scale - log_scale.mean(axis=0)).std(axis=1)
+    half_log_scale = _relative_log_scale(half_variance)
+    floor = 0.5 * (
+        half_log_scale[:, 0] - half_log_scale[:, 1]
+    ).std(axis=1)
+    return dispersion, floor
+
+
+def _seed_factor(n_seeds: int) -> float:
+    r'''
+    Return ``R / (R - 1)``, the unbiasing factor of a spread over seeds.
+
+    Parameters
+    ----------
+    n_seeds : int
+        Seeds per snapshot ``R``.
+
+    Returns
+    -------
+    float
+        ``R / (R - 1)``, or NaN for a single seed, whose spread is
+        undefined.
+
+    Examples
+    --------
+    >>> _seed_factor(4)
+    1.3333333333333333
+    '''
+    if int(n_seeds) < 2:
+        return float("nan")
+    return float(n_seeds) / (float(n_seeds) - 1.0)
+
+
+def _split_channel_variance(
+        second: np.ndarray,
+        seed_second: np.ndarray,
+        mean: np.ndarray,
+        seed_factor: float,
+) -> Tuple[np.ndarray, np.ndarray]:
+    r'''
+    Split channel variances into a signal and a noise part.
+
+    With ``E[x_i^2]`` (``second``), ``E[xbar_i^2]`` of the seed means
+    (``seed_second``) and ``E[x_i]`` (``mean``), the unbiased spread
+    over seeds is ``noise_i = (E[x_i^2] - E[xbar_i^2]) R / (R - 1)``
+    and the signal is the variance of the seed means without the
+    noise left in them, ``signal_i = Var(xbar_i) - noise_i / R``, so
+    ``signal_i + noise_i`` is the channel variance.
+
+    Parameters
+    ----------
+    second : np.ndarray
+        Second moments of ``x`` per channel.
+    seed_second : np.ndarray
+        Second moments of the seed means per channel, same shape.
+    mean : np.ndarray
+        Means per channel, same shape.
+    seed_factor : float
+        ``R / (R - 1)`` from :func:`_seed_factor`; NaN for one seed,
+        which makes both parts NaN.
+
+    Returns
+    -------
+    Tuple[np.ndarray, np.ndarray]
+        Signal and noise variances, shaped like ``second``.
+
+    Examples
+    --------
+    >>> _split_channel_variance(
+    ...     np.array([2.0]), np.array([1.5]), np.array([1.0]), 2.0,
+    ... )
+    (array([0.]), array([1.]))
+    '''
+    spread = second - seed_second
+    noise = spread * seed_factor
+    signal = seed_second - np.square(mean) - spread * (seed_factor - 1.0)
+    return signal, noise
+
+
 def _cosine_matrix(vectors: np.ndarray) -> np.ndarray:
     r'''
     Return the pairwise cosine similarity of row vectors.
@@ -378,19 +496,32 @@ class TimestepMoments:
     hold exactly, ``nu_bar`` being the mean of the ``nu_k``.  The noise
     part uses the biased variance over the seeds and the weather part
     keeps ``1 / n_seeds`` of it; ``noise_corrected`` and
-    ``weather_corrected`` move that share, keeping their sum.
+    ``weather_corrected`` move that share, keeping their sum.  The same
+    split is made per channel (``channel_signal_variance``, token plus
+    weather, and ``channel_noise_variance``).  With a single seed noise
+    cannot be told from weather: ``noise`` is 0, the corrected parts,
+    their shares and the channel split are NaN, and ``weather_noise``
+    (their sum, ``within - token``) remains.
+
+    With ``normalise=False`` the same statistics are taken of the raw
+    activations ``h`` instead of ``x``; the identities above hold for
+    any vectors, unit or not.  The ``raw_*`` statistics are those of
+    ``h`` in both modes.
 
     Snapshots are also split into two halves (``halves``), whose
     separate means and channel variances give sampling floors for the
-    step means and the channel-scale dispersion.
+    step means and the channel-scale dispersions.
 
     Parameters
     ----------
     n_steps : int
         Number of pseudo-time steps.
     n_seeds : int
-        Noise draws per snapshot, at least 2 so that noise and weather
-        can be told apart.
+        Noise draws per snapshot, at least 1; at least 2 to tell noise
+        from weather.
+    normalise : bool, optional, default = True
+        If True, the statistics are of the per-vector normalised ``x``
+        the SAE sees; if False, of the raw activations ``h``.
 
     Attributes
     ----------
@@ -398,6 +529,8 @@ class TimestepMoments:
         Number of pseudo-time steps.
     n_seeds : int
         Noise draws per snapshot.
+    normalise : bool
+        Whether the statistics are of ``x`` (True) or ``h`` (False).
     n_tokens : int or None
         Tokens per snapshot, set by the first update.
     n_features : int or None
@@ -406,7 +539,7 @@ class TimestepMoments:
     Raises
     ------
     ValueError
-        If ``n_steps`` is not positive or ``n_seeds`` is below 2.
+        If ``n_steps`` or ``n_seeds`` is not positive.
 
     Examples
     --------
@@ -415,23 +548,27 @@ class TimestepMoments:
     >>> summary = moments.summary()  # doctest: +SKIP
     '''
 
-    def __init__(self, n_steps: int, n_seeds: int) -> None:
+    def __init__(
+            self,
+            n_steps: int,
+            n_seeds: int,
+            normalise: bool = True,
+    ) -> None:
         if int(n_steps) <= 0:
             raise ValueError(f"n_steps must be positive, got {n_steps}.")
-        if int(n_seeds) < 2:
-            raise ValueError(
-                "n_seeds must be at least 2 to separate noise from "
-                f"weather, got {n_seeds}."
-            )
+        if int(n_seeds) < 1:
+            raise ValueError(f"n_seeds must be positive, got {n_seeds}.")
         self.n_steps = int(n_steps)
         self.n_seeds = int(n_seeds)
+        self.normalise = bool(normalise)
         self.n_tokens: Optional[int] = None
         self.n_features: Optional[int] = None
         self._token_sum: Optional[torch.Tensor] = None
         self._channel_sq_sum: Optional[torch.Tensor] = None
-        self._seed_mean_sq_sum: Optional[torch.Tensor] = None
+        self._seed_channel_sq_sum: Optional[torch.Tensor] = None
         self._half_sum: Optional[torch.Tensor] = None
         self._half_sq_sum: Optional[torch.Tensor] = None
+        self._half_seed_sq_sum: Optional[torch.Tensor] = None
         self._raw_sums: Optional[torch.Tensor] = None
         self._count = np.zeros(self.n_steps, dtype=np.int64)
         self._half_count = np.zeros((self.n_steps, 2), dtype=np.int64)
@@ -460,9 +597,14 @@ class TimestepMoments:
             n_steps, n_tokens, n_features, **options,
         )
         self._channel_sq_sum = torch.zeros(n_steps, n_features, **options)
-        self._seed_mean_sq_sum = torch.zeros(n_steps, **options)
+        self._seed_channel_sq_sum = torch.zeros(
+            n_steps, n_features, **options,
+        )
         self._half_sum = torch.zeros(n_steps, 2, n_features, **options)
         self._half_sq_sum = torch.zeros(n_steps, 2, n_features, **options)
+        self._half_seed_sq_sum = torch.zeros(
+            n_steps, 2, n_features, **options,
+        )
         # Sums of the raw centred norm, its square, the raw feature
         # mean and its square.
         self._raw_sums = torch.zeros(4, n_steps, **options)
@@ -559,8 +701,9 @@ class TimestepMoments:
         Returns
         -------
         torch.Tensor
-            The normalised vectors ``x``, float32, shaped like
-            ``hidden``.
+            The vectors the statistics were taken of, float32, shaped
+            like ``hidden``: the normalised ``x``, or a copy of the raw
+            activations when ``normalise`` is False.
 
         Raises
         ------
@@ -582,17 +725,24 @@ class TimestepMoments:
             self._allocate(
                 int(hidden.shape[1]), int(hidden.shape[2]), hidden.device,
             )
-        x, raw_mean, raw_norm = sample_normalisation(hidden)
+        normalised, raw_mean, raw_norm = sample_normalisation(hidden)
+        # A copy, so vectors kept by the caller (TrajectoryGram) never
+        # alias a buffer the network may reuse.
+        x = normalised if self.normalise else hidden.float().clone()
         grouped = x.double().reshape(
             n_snapshots, self.n_seeds, self.n_tokens, self.n_features,
         )
         squares = grouped.square()
+        seed_squares = grouped.mean(dim=1).square()
         k = int(step)
         self._token_sum[k] += grouped.sum(dim=(0, 1))
-        self._seed_mean_sq_sum[k] += grouped.mean(dim=1).square().sum()
         self._channel_sq_sum[k] += squares.sum(dim=(0, 1, 2))
+        self._seed_channel_sq_sum[k] += seed_squares.sum(dim=(0, 1))
         self._half_sum[k].index_add_(0, halves, grouped.sum(dim=(1, 2)))
         self._half_sq_sum[k].index_add_(0, halves, squares.sum(dim=(1, 2)))
+        self._half_seed_sq_sum[k].index_add_(
+            0, halves, seed_squares.sum(dim=1),
+        )
         raw_norm = raw_norm.double()
         raw_mean = raw_mean.double()
         self._raw_sums[:, k] += torch.stack((
@@ -618,23 +768,25 @@ class TimestepMoments:
 
             * ``n_snapshots`` ``(K,)``, ``half_snapshots`` ``(K, 2)``;
             * ``nu`` ``(K, D)``, ``nu_token`` ``(K, J, D)``, ``nu_bar``
-              ``(D,)``, ``nu_norm`` and ``shift_sq``
-              (``||nu_k - nu_bar||^2``) ``(K,)``;
+              ``(D,)``, ``half_nu`` ``(K, 2, D)``, ``nu_norm`` and
+              ``shift_sq`` (``||nu_k - nu_bar||^2``) ``(K,)``;
             * ``nu_cosine`` and ``shift_cosine`` ``(K, K)``, cosines of
               the ``nu_k`` and of the ``nu_k - nu_bar``;
             * ``squared_norm``, ``within``, ``token``, ``weather``,
               ``noise``, ``weather_corrected``, ``noise_corrected``
-              ``(K,)``;
+              and ``weather_noise`` (``weather + noise``) ``(K,)``;
             * scalars ``total``, ``between`` and the shares of
               ``total``: ``between_share``, ``token_share``,
               ``weather_share``, ``noise_share`` (corrected parts, so
-              the four add up to 1);
-            * ``channel_variance`` ``(K, D)``; ``channel_dispersion``
-              ``(K,)``, the spread over channels of
-              ``r_ki - mean_k r_ki`` where ``r_ki`` is the log channel
-              standard deviation relative to its channel mean;
-              ``channel_floor`` ``(K,)``, its sampling floor from the
-              halves, ``std_i(r1_ki - r2_ki) / 2``;
+              the four add up to 1) and ``weather_noise_share``
+              (``between``, ``token`` and it add up to 1 for any
+              number of seeds);
+            * ``channel_variance``, ``channel_signal_variance`` and
+              ``channel_noise_variance`` ``(K, D)``;
+            * ``channel_dispersion``, ``signal_dispersion`` and
+              ``noise_dispersion`` ``(K,)`` with their split-half
+              floors ``channel_floor``, ``signal_floor`` and
+              ``noise_floor`` (see :func:`_dispersion_and_floor`);
             * ``nu_sampling`` ``(K,)``, ``||nu1_k - nu2_k|| / 2``;
             * ``raw_norm_mean``, ``raw_norm_std``, ``raw_mean_mean``,
               ``raw_mean_std`` ``(K,)``, the raw centred norm and
@@ -662,8 +814,9 @@ class TimestepMoments:
                 f"{self._count.tolist()}."
             )
         n_seeds = float(self.n_seeds)
+        n_tokens = float(self.n_tokens)
         counts = self._count.astype(np.float64)
-        n_vectors = counts * n_seeds * self.n_tokens
+        n_vectors = counts * n_seeds * n_tokens
 
         nu_token = (
             self._token_sum.cpu().numpy()
@@ -672,47 +825,58 @@ class TimestepMoments:
         nu = nu_token.mean(axis=1)
         nu_bar = nu.mean(axis=0)
         second = self._channel_sq_sum.cpu().numpy() / n_vectors[:, None]
+        seed_second = (
+            self._seed_channel_sq_sum.cpu().numpy()
+            / (counts * n_tokens)[:, None]
+        )
         squared_norm = second.sum(axis=1)
+        seed_mean_sq = seed_second.sum(axis=1)
         nu_sq = np.square(nu).sum(axis=1)
         token_mean_sq = np.square(nu_token).sum(axis=2).mean(axis=1)
-        seed_mean_sq = (
-            self._seed_mean_sq_sum.cpu().numpy() / (counts * self.n_tokens)
-        )
         within = squared_norm - nu_sq
         token = token_mean_sq - nu_sq
         weather = seed_mean_sq - token_mean_sq
         noise = squared_norm - seed_mean_sq
-        noise_corrected = noise * n_seeds / (n_seeds - 1.0)
-        weather_corrected = weather - noise / (n_seeds - 1.0)
+        seed_factor = _seed_factor(self.n_seeds)
+        noise_corrected = noise * seed_factor
+        weather_corrected = weather + noise - noise_corrected
         shift = nu - nu_bar
         shift_sq = np.square(shift).sum(axis=1)
         between = np.float64(shift_sq.mean())
         total = np.float64(squared_norm.mean() - np.square(nu_bar).sum())
 
         channel_variance = second - np.square(nu)
-        log_scale = _relative_log_scale(channel_variance)
-        dispersion = (log_scale - log_scale.mean(axis=0)).std(axis=1)
-
-        half_vectors = (
-            self._half_count.astype(np.float64) * n_seeds * self.n_tokens
+        channel_signal, channel_noise = _split_channel_variance(
+            second, seed_second, nu, seed_factor,
         )
+        half_counts = self._half_count.astype(np.float64)
+        half_vectors = (half_counts * n_seeds * n_tokens)[..., None]
+        half_seed_means = (half_counts * n_tokens)[..., None]
         with np.errstate(divide="ignore", invalid="ignore"):
-            half_nu = self._half_sum.cpu().numpy() / half_vectors[..., None]
-            half_second = (
-                self._half_sq_sum.cpu().numpy() / half_vectors[..., None]
+            half_nu = self._half_sum.cpu().numpy() / half_vectors
+            half_second = self._half_sq_sum.cpu().numpy() / half_vectors
+            half_seed_second = (
+                self._half_seed_sq_sum.cpu().numpy() / half_seed_means
             )
             shares = np.array([
                 between,
                 token.mean(),
                 weather_corrected.mean(),
                 noise_corrected.mean(),
+                (weather + noise).mean(),
             ]) / total
-        half_log_scale = _relative_log_scale(
-            half_second - np.square(half_nu)
+        half_signal, half_noise = _split_channel_variance(
+            half_second, half_seed_second, half_nu, seed_factor,
         )
-        floor = 0.5 * (
-            half_log_scale[:, 0] - half_log_scale[:, 1]
-        ).std(axis=1)
+        dispersion, floor = _dispersion_and_floor(
+            channel_variance, half_second - np.square(half_nu),
+        )
+        signal_dispersion, signal_floor = _dispersion_and_floor(
+            channel_signal, half_signal,
+        )
+        noise_dispersion, noise_floor = _dispersion_and_floor(
+            channel_noise, half_noise,
+        )
         nu_sampling = 0.5 * np.linalg.norm(
             half_nu[:, 0] - half_nu[:, 1], axis=1,
         )
@@ -727,6 +891,7 @@ class TimestepMoments:
             "nu": nu,
             "nu_token": nu_token,
             "nu_bar": nu_bar,
+            "half_nu": half_nu,
             "nu_norm": np.sqrt(nu_sq),
             "shift_sq": shift_sq,
             "nu_cosine": _cosine_matrix(nu),
@@ -738,15 +903,23 @@ class TimestepMoments:
             "noise": noise,
             "weather_corrected": weather_corrected,
             "noise_corrected": noise_corrected,
+            "weather_noise": weather + noise,
             "total": total,
             "between": between,
             "between_share": shares[0],
             "token_share": shares[1],
             "weather_share": shares[2],
             "noise_share": shares[3],
+            "weather_noise_share": shares[4],
             "channel_variance": channel_variance,
+            "channel_signal_variance": channel_signal,
+            "channel_noise_variance": channel_noise,
             "channel_dispersion": dispersion,
             "channel_floor": floor,
+            "signal_dispersion": signal_dispersion,
+            "signal_floor": signal_floor,
+            "noise_dispersion": noise_dispersion,
+            "noise_floor": noise_floor,
             "nu_sampling": nu_sampling,
             "raw_norm_mean": raw[0],
             "raw_norm_std": np.sqrt(
@@ -758,3 +931,211 @@ class TimestepMoments:
             ),
             "token_signal": token_signal,
         }
+
+
+class TrajectoryGram:
+    r'''
+    Accumulate the mean inner products of vectors along trajectories.
+
+    For a batch of trajectories the normalised vectors ``x_k`` of every
+    step ``k`` arrive in order ``0 ... n_steps - 1``, each row being
+    the same (snapshot, seed, token) at every step.  The class keeps
+    the vectors of the current batch until its last step and adds
+
+    .. math::
+
+        G_{km} = \overline{\langle x_k, x_m \rangle}
+
+    over all vectors of all completed batches.  From ``G`` and the step
+    means, :func:`trajectory_statistics` derives how far one vector
+    moves along its own trajectory.  The vectors of one batch are held
+    for all its steps, i.e. ``n_steps`` times the size of one ``x``.
+
+    Parameters
+    ----------
+    n_steps : int
+        Number of pseudo-time steps per trajectory.
+
+    Attributes
+    ----------
+    n_steps : int
+        Number of pseudo-time steps per trajectory.
+
+    Raises
+    ------
+    ValueError
+        If ``n_steps`` is not positive.
+
+    Examples
+    --------
+    >>> gram = TrajectoryGram(n_steps=2)
+    >>> gram.update(0, torch.tensor([[1.0, 0.0]]))
+    >>> gram.update(1, torch.tensor([[0.0, 1.0]]))
+    >>> gram.summary().tolist()
+    [[1.0, 0.0], [0.0, 1.0]]
+    '''
+
+    def __init__(self, n_steps: int) -> None:
+        if int(n_steps) <= 0:
+            raise ValueError(f"n_steps must be positive, got {n_steps}.")
+        self.n_steps = int(n_steps)
+        self._gram = np.zeros((self.n_steps, self.n_steps))
+        self._n_vectors = 0
+        self._stored: List[torch.Tensor] = []
+
+    def update(self, step: int, x: torch.Tensor) -> None:
+        r'''
+        Add the vectors of the current batch at the next step.
+
+        Parameters
+        ----------
+        step : int
+            Step index; must follow the previous one of the batch,
+            starting at 0.
+        x : torch.Tensor
+            Vectors with features on the last axis, the same rows at
+            every step of the batch.
+
+        Raises
+        ------
+        ValueError
+            If the step is not the next one of the current batch or the
+            vectors changed shape within the batch.
+        '''
+        k = int(step)
+        if k != len(self._stored):
+            raise ValueError(
+                f"Expected step {len(self._stored)} of the current "
+                f"trajectories, got {step}."
+            )
+        if self._stored and x.shape != self._stored[0].shape:
+            raise ValueError(
+                f"Vectors changed shape within the trajectories: "
+                f"{tuple(x.shape)} after {tuple(self._stored[0].shape)}."
+            )
+        # Products of float32 values are exact in float64, so the Gram
+        # matrix agrees with the float64 moments to rounding.
+        x64 = x.double()
+        values = torch.stack([
+            (x64 * other.double()).sum(dim=-1).sum()
+            for other in [*self._stored, x]
+        ]).cpu().numpy()
+        self._gram[k, :k + 1] += values
+        self._gram[:k, k] += values[:-1]
+        if k == self.n_steps - 1:
+            self._n_vectors += x.numel() // x.shape[-1]
+            self._stored = []
+        else:
+            self._stored.append(x)
+
+    def summary(self) -> np.ndarray:
+        r'''
+        Return the mean inner products ``G`` over completed batches.
+
+        Returns
+        -------
+        np.ndarray
+            ``(n_steps, n_steps)`` symmetric matrix.
+
+        Raises
+        ------
+        ValueError
+            If a batch is incomplete or no batch was completed.
+        '''
+        if self._stored:
+            raise ValueError(
+                f"The current trajectories stopped after "
+                f"{len(self._stored)} of {self.n_steps} steps."
+            )
+        if self._n_vectors == 0:
+            raise ValueError("No complete trajectories were accumulated.")
+        return self._gram / float(self._n_vectors)
+
+
+def trajectory_statistics(
+        gram: np.ndarray,
+        summary: Dict[str, np.ndarray],
+) -> Dict[str, np.ndarray]:
+    r'''
+    Derive along-trajectory statistics from ``G`` and the step means.
+
+    With ``xtilde`` the mean of one vector over the steps of its own
+    trajectory, the total variance splits as
+
+    .. math::
+
+        \text{total} = \underbrace{\overline{\text{mean}_k ||x_k -
+        \tilde x||^2}}_{\text{along } t} + \overline{||\tilde x -
+        \bar\nu||^2},
+
+    and the anomaly correlations of the same vector at two steps are
+
+    .. math::
+
+        \rho_{km} = \frac{\overline{\langle x_k - c_k, x_m - c_m
+        \rangle}}{\sqrt{\overline{||x_k - c_k||^2}\,
+        \overline{||x_m - c_m||^2}}}
+
+    with the centre ``c_k = nu_k`` (step mean) or ``c_k = nu_kj``
+    (step and token mean, removing the fixed geography).
+
+    Parameters
+    ----------
+    gram : np.ndarray
+        ``(K, K)`` output of :meth:`TrajectoryGram.summary`.
+    summary : Dict[str, np.ndarray]
+        :meth:`TimestepMoments.summary` of the same vectors.
+
+    Returns
+    -------
+    Dict[str, np.ndarray]
+        ``traj_gram`` ``(K, K)``; ``traj_distance`` ``(K, K)``, the mean
+        squared distance ``||x_k - x_m||^2`` of the same vector at two
+        steps; ``traj_deviation`` ``(K,)``, the mean
+        ``||x_k - xtilde||^2``; ``traj_t_variance`` and
+        ``traj_t_share`` (of ``total``), the along-t part;
+        ``traj_step_corr`` and ``traj_token_corr`` ``(K, K)``, the
+        anomaly correlations with the two centres.
+
+    Raises
+    ------
+    ValueError
+        If ``gram`` does not match the number of steps.
+
+    Examples
+    --------
+    >>> stats = trajectory_statistics(gram.summary(), moments.summary())
+    ... # doctest: +SKIP
+    '''
+    nu = summary["nu"]
+    nu_token = summary["nu_token"]
+    if gram.shape != (nu.shape[0], nu.shape[0]):
+        raise ValueError(
+            f"gram has shape {gram.shape}, expected "
+            f"{(nu.shape[0], nu.shape[0])}."
+        )
+    mean_all = gram.mean()
+    diagonal = np.diag(gram)
+    deviation = diagonal - 2.0 * gram.mean(axis=1) + mean_all
+    t_variance = np.float64(deviation.mean())
+    step_cov = gram - nu @ nu.T
+    token_cov = gram - np.einsum(
+        "kjd,mjd->km", nu_token, nu_token,
+    ) / nu_token.shape[1]
+    step_var = summary["within"]
+    token_var = summary["within"] - summary["token"]
+    return {
+        "traj_gram": gram,
+        "traj_distance": (
+            diagonal[:, None] + diagonal[None, :] - 2.0 * gram
+        ),
+        "traj_deviation": deviation,
+        "traj_t_variance": t_variance,
+        "traj_t_share": t_variance / summary["total"],
+        "traj_step_corr": step_cov / np.sqrt(
+            np.maximum(np.outer(step_var, step_var), _TINY)
+        ),
+        "traj_token_corr": token_cov / np.sqrt(
+            np.maximum(np.outer(token_var, token_var), _TINY)
+        ),
+    }

@@ -1,0 +1,42 @@
+# @package _global_
+# Strict cache of the flow model flow_train_003: raw block activations
+# at the first and last Euler step, normalised online by the SAE.
+# Entry point: python -m MyModel.interpret.cache_flow_activations
+defaults:
+  - sae_cache
+  - _self_
+
+training_run_dir: data/models/flow_train_003
+load_ema: true
+
+normalisation_mode: sample_centered_unit_norm_online
+out_dir: data/sae/layer${layer_index}_flow003_strict
+exp_name: "cache_l${layer_index}_flow003_strict_${now:%Y-%m-%d}_${now:%H-%M-%S}"
+
+# One run writes all three splits, overwriting existing caches in place:
+# train 1979-2018, val 2019, test 2020-2022.
+splits: [train, val, test]
+
+# Raw activations per split, as in layer7_graphcast_strict. Every split
+# holds both cached steps, so train is about 122.6 GB.
+cache_dtype:
+  train: float16
+  val: float16
+  test: float32
+
+# Network calls whose block output is cached, stacked in this order:
+# 0 is the first call (t = 0, pure noise), 24 the last (t = 0.96).
+# Negative values count from the end.
+euler_steps: [0, 24]
+
+# Each snapshot is integrated once; its noise generator is seeded from
+# noise_seed and the timestamp of its initial condition.
+noise_seed: 1
+
+# Batches between progress lines.
+log_every: 50
+
+# Sampler of the forecast module: 25 Euler steps from unit noise.
+forecast_module:
+  integration_steps: 25
+  noise_variance: 1.0

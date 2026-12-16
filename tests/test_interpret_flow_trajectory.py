@@ -4,9 +4,11 @@ r'''Tests for MyModel/interpret/flow_trajectory.py.
 Covers the Euler grid and trajectory (bit-for-bit against the forecast
 module's sampler, step callback, observe-only hooks), the training
 interpolant and condition/residual construction (against the training
-module), and the per-timestep moments: exact variance decomposition
-against brute force, halves, raw statistics, validation errors and
-empty halves.
+module), the per-timestep moments (exact variance decomposition and
+per-channel signal/noise split against brute force, halves, raw
+statistics, validation errors, empty halves) and the along-trajectory
+Gram matrix and statistics (against brute force, total-variance
+identity, errors).
 '''
 
 # System modules
@@ -21,12 +23,15 @@ import torch
 from MyModel.interpret.activation_data import sample_normalisation
 from MyModel.interpret.flow_trajectory import (
     TimestepMoments,
+    TrajectoryGram,
     _cosine_matrix,
     _relative_log_scale,
+    _seed_factor,
     euler_time_grid,
     euler_trajectory,
     flow_condition_and_residual,
     interpolant_state,
+    trajectory_statistics,
 )
 from MyModel.interpret.hooks import ActivationRecorder
 from MyModel.modules.same_arch_flow_forecast_module import (
@@ -40,6 +45,7 @@ from MyModel.modules.same_arch_flow_utils import sample_uniform_time
 
 SEED = 19921225
 N_CHANNELS = 3
+OPTIONS = {"rtol": 1e-9, "atol": 1e-12}
 
 
 # -----------------------------------------------------------
@@ -168,32 +174,66 @@ def _feed(
         moments: TimestepMoments,
         hidden: np.ndarray,
         halves: list,
+        gram: TrajectoryGram = None,
 ) -> None:
-    r'''Update the moments with every step and batch of ``hidden``.'''
-    for step in range(hidden.shape[0]):
-        for batch in range(hidden.shape[1]):
-            moments.update(
+    r'''Update moments (and Gram) batch by batch, steps in order.'''
+    for batch in range(hidden.shape[1]):
+        for step in range(hidden.shape[0]):
+            x = moments.update(
                 step, torch.from_numpy(hidden[step, batch]), halves[batch],
             )
+            if gram is not None:
+                gram.update(step, x)
 
 
 def _normalised(hidden: np.ndarray, n_seeds: int) -> tuple:
-    r'''Brute-force x (step, snapshot, seed, token, feature) and raw stats.'''
-    tensor = torch.from_numpy(hidden)
-    x, mean, norm = sample_normalisation(tensor)
+    r'''Brute-force x (step, snapshot, seed, token, feature) and raw stats.
+
+    Every (step, batch) slice is normalised on its own, exactly as it
+    is fed, so the float32 values are identical.
+    '''
     n_steps, n_batches, n_rows, n_tokens, n_features = hidden.shape
-    x = x.double().numpy().reshape(
+    parts = [
+        [
+            [
+                value.double().numpy()
+                for value in sample_normalisation(
+                    torch.from_numpy(hidden[step, batch])
+                )
+            ]
+            for batch in range(n_batches)
+        ]
+        for step in range(n_steps)
+    ]
+    x, mean, norm = (
+        np.array([[part[index] for part in row] for row in parts])
+        for index in range(3)
+    )
+    x = x.reshape(
         n_steps, n_batches * n_rows // n_seeds, n_seeds,
         n_tokens, n_features,
     )
-    norm = norm.double().numpy().reshape(n_steps, -1)
-    mean = mean.double().numpy().reshape(n_steps, -1)
+    norm = norm.reshape(n_steps, -1)
+    mean = mean.reshape(n_steps, -1)
     return x, mean, norm
 
 
 def _squared_distance(a: np.ndarray, b: np.ndarray) -> np.ndarray:
     r'''Squared Euclidean distance over the last axis.'''
     return np.square(a - b).sum(axis=-1)
+
+
+def _mean_inner(a: np.ndarray, b: np.ndarray) -> np.ndarray:
+    r'''(K, K) mean inner products of (K, S, R, J, D) vectors.'''
+    n_vectors = np.prod(a.shape[1:-1])
+    return np.einsum("ksrjd,msrjd->km", a, b) / n_vectors
+
+
+def _correlation(anomaly: np.ndarray) -> np.ndarray:
+    r'''(K, K) anomaly correlations of (K, S, R, J, D) anomalies.'''
+    covariance = _mean_inner(anomaly, anomaly)
+    scale = np.sqrt(np.diag(covariance))
+    return covariance / np.outer(scale, scale)
 
 
 # -----------------------------------------------------------
@@ -312,26 +352,25 @@ class TestFlowTrajectoryFunctional:
         ).mean(axis=(1, 2, 3))
         total = _squared_distance(x, nu_bar).mean()
         between = _squared_distance(nu, nu_bar).mean()
-        options = {"rtol": 1e-9, "atol": 1e-12}
-        np.testing.assert_allclose(summary["nu_token"], nu_token, **options)
-        np.testing.assert_allclose(summary["nu"], nu, **options)
-        np.testing.assert_allclose(summary["within"], within, **options)
-        np.testing.assert_allclose(summary["token"], token, **options)
-        np.testing.assert_allclose(summary["weather"], weather, **options)
-        np.testing.assert_allclose(summary["noise"], noise, **options)
-        np.testing.assert_allclose(summary["total"], total, **options)
-        np.testing.assert_allclose(summary["between"], between, **options)
+        np.testing.assert_allclose(summary["nu_token"], nu_token, **OPTIONS)
+        np.testing.assert_allclose(summary["nu"], nu, **OPTIONS)
+        np.testing.assert_allclose(summary["within"], within, **OPTIONS)
+        np.testing.assert_allclose(summary["token"], token, **OPTIONS)
+        np.testing.assert_allclose(summary["weather"], weather, **OPTIONS)
+        np.testing.assert_allclose(summary["noise"], noise, **OPTIONS)
+        np.testing.assert_allclose(summary["total"], total, **OPTIONS)
+        np.testing.assert_allclose(summary["between"], between, **OPTIONS)
         np.testing.assert_allclose(
-            summary["channel_variance"], x.var(axis=(1, 2, 3)), **options,
+            summary["channel_variance"], x.var(axis=(1, 2, 3)), **OPTIONS,
         )
         np.testing.assert_allclose(
-            summary["raw_norm_mean"], raw_norm.mean(axis=1), **options,
+            summary["raw_norm_mean"], raw_norm.mean(axis=1), **OPTIONS,
         )
         np.testing.assert_allclose(
             summary["raw_norm_std"], raw_norm.std(axis=1), rtol=1e-6,
         )
         np.testing.assert_allclose(
-            summary["raw_mean_mean"], raw_mean.mean(axis=1), **options,
+            summary["raw_mean_mean"], raw_mean.mean(axis=1), **OPTIONS,
         )
         np.testing.assert_allclose(
             summary["raw_mean_std"], raw_mean.std(axis=1), rtol=1e-6,
@@ -339,8 +378,76 @@ class TestFlowTrajectoryFunctional:
         np.testing.assert_allclose(
             summary["token_signal"],
             _squared_distance(nu_token, nu_token.mean(axis=0)).mean(axis=0),
-            **options,
+            **OPTIONS,
         )
+
+    def test_channel_signal_noise_split_matches_brute_force(self) -> None:
+        r'''Channel noise is the seed spread, signal the rest of it.'''
+        n_seeds = 3
+        hidden = _make_hidden(
+            n_steps=2, n_batches=2, n_snapshots=3, n_seeds=n_seeds,
+        )
+        moments = TimestepMoments(n_steps=2, n_seeds=n_seeds)
+
+        _feed(moments, hidden, [[0, 1, 0], [1, 0, 1]])
+        summary = moments.summary()
+
+        x, _, _ = _normalised(hidden, n_seeds)
+        noise = x.var(axis=2, ddof=1).mean(axis=(1, 2))
+        signal = x.mean(axis=2).var(axis=(1, 2)) - noise / n_seeds
+        np.testing.assert_allclose(
+            summary["channel_noise_variance"], noise, **OPTIONS,
+        )
+        np.testing.assert_allclose(
+            summary["channel_signal_variance"], signal, **OPTIONS,
+        )
+        np.testing.assert_allclose(
+            summary["channel_signal_variance"]
+            + summary["channel_noise_variance"],
+            summary["channel_variance"], **OPTIONS,
+        )
+        for name in ("signal", "noise"):
+            assert np.all(np.isfinite(summary[f"{name}_dispersion"]))
+            assert np.all(np.isfinite(summary[f"{name}_floor"]))
+
+    def test_raw_moments_match_brute_force(self) -> None:
+        r'''normalise=False takes the statistics of the raw activations.'''
+        n_seeds = 2
+        hidden = _make_hidden(
+            n_steps=2, n_batches=2, n_snapshots=2, n_seeds=n_seeds,
+        )
+        moments = TimestepMoments(
+            n_steps=2, n_seeds=n_seeds, normalise=False,
+        )
+        normalised = TimestepMoments(n_steps=2, n_seeds=n_seeds)
+        gram = TrajectoryGram(n_steps=2)
+
+        _feed(moments, hidden, [[0, 1], [0, 1]], gram=gram)
+        _feed(normalised, hidden, [[0, 1], [0, 1]])
+        summary = moments.summary()
+        result = trajectory_statistics(gram.summary(), summary)
+
+        h = hidden.astype(np.float64).reshape(2, 4, n_seeds, 4, 5)
+        nu = h.mean(axis=(1, 2, 3))
+        within = _squared_distance(
+            h, nu[:, None, None, None],
+        ).mean(axis=(1, 2, 3))
+        noise = h.var(axis=2, ddof=1).sum(axis=-1).mean(axis=(1, 2))
+        np.testing.assert_allclose(summary["nu"], nu, **OPTIONS)
+        np.testing.assert_allclose(summary["within"], within, **OPTIONS)
+        np.testing.assert_allclose(
+            summary["noise_corrected"], noise, **OPTIONS,
+        )
+        np.testing.assert_allclose(
+            result["traj_distance"],
+            _squared_distance(h[:, None], h[None, :]).mean(axis=(2, 3, 4)),
+            **OPTIONS,
+        )
+        np.testing.assert_allclose(
+            summary["raw_norm_mean"],
+            normalised.summary()["raw_norm_mean"], **OPTIONS,
+        )
+        assert moments.normalise is False
 
     def test_moments_parts_add_up(self) -> None:
         r'''Within-step parts sum to within; shares sum to one.'''
@@ -374,6 +481,58 @@ class TestFlowTrajectoryFunctional:
             )
         ]
         assert sum(shares) == pytest.approx(1.0, rel=1e-10)
+        assert (
+            summary["between_share"] + summary["token_share"]
+            + summary["weather_noise_share"]
+        ) == pytest.approx(1.0, rel=1e-10)
+
+    def test_trajectory_statistics_match_brute_force(self) -> None:
+        r'''Gram, along-t variance and anomaly correlations are exact.'''
+        n_seeds = 2
+        hidden = _make_hidden(
+            n_steps=4, n_batches=2, n_snapshots=2, n_seeds=n_seeds,
+        )
+        moments = TimestepMoments(n_steps=4, n_seeds=n_seeds)
+        gram = TrajectoryGram(n_steps=4)
+
+        _feed(moments, hidden, [[0, 1], [0, 1]], gram=gram)
+        summary = moments.summary()
+        result = trajectory_statistics(gram.summary(), summary)
+
+        x, _, _ = _normalised(hidden, n_seeds)
+        own_mean = x.mean(axis=0)
+        deviation = _squared_distance(x, own_mean).mean(axis=(1, 2, 3))
+        step_anomaly = x - summary["nu"][:, None, None, None]
+        token_anomaly = x - summary["nu_token"][:, None, None]
+        np.testing.assert_allclose(
+            result["traj_gram"], _mean_inner(x, x), **OPTIONS,
+        )
+        np.testing.assert_allclose(
+            result["traj_distance"],
+            _squared_distance(x[:, None], x[None, :]).mean(axis=(2, 3, 4)),
+            **OPTIONS,
+        )
+        np.testing.assert_allclose(
+            result["traj_deviation"], deviation, **OPTIONS,
+        )
+        np.testing.assert_allclose(
+            result["traj_t_variance"], deviation.mean(), **OPTIONS,
+        )
+        np.testing.assert_allclose(
+            result["traj_step_corr"], _correlation(step_anomaly),
+            **OPTIONS,
+        )
+        np.testing.assert_allclose(
+            result["traj_token_corr"], _correlation(token_anomaly),
+            **OPTIONS,
+        )
+        spread = _squared_distance(own_mean, summary["nu_bar"]).mean()
+        assert result["traj_t_variance"] + spread == pytest.approx(
+            float(summary["total"]), rel=1e-9,
+        )
+        assert result["traj_t_share"] == pytest.approx(
+            float(result["traj_t_variance"] / summary["total"]),
+        )
 
 
 # -----------------------------------------------------------
@@ -446,6 +605,16 @@ class TestFlowTrajectoryUnittest:
         torch.testing.assert_close(x, sample_normalisation(hidden)[0])
         assert (moments.n_tokens, moments.n_features) == (4, 5)
 
+    def test_raw_update_returns_a_copy_of_the_activations(self) -> None:
+        r'''Without normalisation update returns a copy of the input.'''
+        hidden = torch.from_numpy(_make_hidden(1, 1, 2, 2)[0, 0])
+        moments = TimestepMoments(n_steps=1, n_seeds=2, normalise=False)
+
+        h = moments.update(0, hidden, [0, 1])
+
+        torch.testing.assert_close(h, hidden, rtol=0, atol=0)
+        assert h.data_ptr() != hidden.data_ptr()
+
     def test_halves_give_sampling_statistics(self) -> None:
         r'''Half counts, half means and floors follow the half split.'''
         n_seeds = 2
@@ -465,6 +634,9 @@ class TestFlowTrajectoryUnittest:
         )
         np.testing.assert_array_equal(summary["n_snapshots"], [4, 4])
         np.testing.assert_allclose(
+            summary["half_nu"][:, 0], first, rtol=1e-9,
+        )
+        np.testing.assert_allclose(
             summary["nu_sampling"],
             0.5 * np.linalg.norm(first - second, axis=1), rtol=1e-9,
         )
@@ -476,6 +648,24 @@ class TestFlowTrajectoryUnittest:
             summary["channel_floor"], floor, rtol=1e-9,
         )
         assert np.all(np.isfinite(summary["channel_dispersion"]))
+
+    def test_trajectory_gram_of_known_vectors(self) -> None:
+        r'''The Gram matrix averages inner products over batches.'''
+        gram = TrajectoryGram(n_steps=2)
+
+        gram.update(0, torch.tensor([[1.0, 0.0], [0.0, 1.0]]))
+        gram.update(1, torch.tensor([[0.0, 1.0], [0.0, 1.0]]))
+        gram.update(0, torch.tensor([[1.0, 0.0]]))
+        gram.update(1, torch.tensor([[1.0, 0.0]]))
+
+        np.testing.assert_allclose(
+            gram.summary(), [[1.0, 2.0 / 3.0], [2.0 / 3.0, 1.0]],
+        )
+
+    def test_seed_factor_unbiases_and_needs_two_seeds(self) -> None:
+        r'''R / (R - 1) for two seeds or more, NaN for one.'''
+        assert _seed_factor(4) == pytest.approx(4.0 / 3.0)
+        assert np.isnan(_seed_factor(1))
 
     def test_cosine_matrix_is_unit_on_diagonal(self) -> None:
         r'''Cosines of non-zero rows are 1 on the diagonal.'''
@@ -502,7 +692,7 @@ class TestFlowTrajectoryUnittest:
 # -----------------------------------------------------------
 
 class TestFlowTrajectoryErrors:
-    r'''Error condition tests for the trajectory and moments.'''
+    r'''Error condition tests for the trajectory and statistics.'''
 
     def test_time_grid_rejects_non_positive_steps(self) -> None:
         r'''A grid needs at least one step.'''
@@ -540,11 +730,11 @@ class TestFlowTrajectoryErrors:
             flow_condition_and_residual(_FlowModuleStub(), truth)
 
     def test_moments_reject_bad_settings(self) -> None:
-        r'''Steps must be positive and seeds at least two.'''
+        r'''Steps and seeds must be positive.'''
         with pytest.raises(ValueError, match="n_steps"):
             TimestepMoments(n_steps=0, n_seeds=2)
         with pytest.raises(ValueError, match="n_seeds"):
-            TimestepMoments(n_steps=2, n_seeds=1)
+            TimestepMoments(n_steps=2, n_seeds=0)
 
     def test_update_rejects_step_out_of_range(self) -> None:
         r'''Steps outside the grid raise IndexError.'''
@@ -592,13 +782,47 @@ class TestFlowTrajectoryErrors:
         with pytest.raises(ValueError, match="at least one snapshot"):
             moments.summary()
 
+    def test_gram_rejects_bad_settings_and_order(self) -> None:
+        r'''Steps must be positive and arrive in order.'''
+        with pytest.raises(ValueError, match="n_steps"):
+            TrajectoryGram(n_steps=0)
+        gram = TrajectoryGram(n_steps=3)
+
+        with pytest.raises(ValueError, match="Expected step 0"):
+            gram.update(1, torch.ones(2, 3))
+
+    def test_gram_rejects_changed_shape(self) -> None:
+        r'''The vectors of one batch keep their shape.'''
+        gram = TrajectoryGram(n_steps=3)
+        gram.update(0, torch.ones(2, 3))
+
+        with pytest.raises(ValueError, match="changed shape"):
+            gram.update(1, torch.ones(4, 3))
+
+    def test_gram_summary_rejects_incomplete_trajectories(self) -> None:
+        r'''A summary needs completed batches only.'''
+        gram = TrajectoryGram(n_steps=2)
+
+        with pytest.raises(ValueError, match="No complete"):
+            gram.summary()
+        gram.update(0, torch.ones(2, 3))
+        with pytest.raises(ValueError, match="stopped after 1 of 2"):
+            gram.summary()
+
+    def test_trajectory_statistics_rejects_mismatched_gram(self) -> None:
+        r'''The Gram matrix must have one row per step.'''
+        summary = {"nu": np.zeros((3, 2)), "nu_token": np.zeros((3, 1, 2))}
+
+        with pytest.raises(ValueError, match="gram has shape"):
+            trajectory_statistics(np.zeros((2, 2)), summary)
+
 
 # -----------------------------------------------------------
 # Edge cases
 # -----------------------------------------------------------
 
 class TestFlowTrajectoryEdgeCases:
-    r'''Boundary condition tests for the moments.'''
+    r'''Boundary condition tests for the moments and Gram matrix.'''
 
     def test_empty_half_gives_nan_floors(self) -> None:
         r'''With one half empty the sampling statistics are NaN.'''
@@ -610,7 +834,8 @@ class TestFlowTrajectoryEdgeCases:
         _feed(moments, hidden, [[0, 0]])
         summary = moments.summary()
 
-        assert np.all(np.isnan(summary["channel_floor"]))
+        for name in ("channel", "signal", "noise"):
+            assert np.all(np.isnan(summary[f"{name}_floor"]))
         assert np.all(np.isnan(summary["nu_sampling"]))
         assert np.all(np.isfinite(summary["within"]))
 
@@ -627,3 +852,61 @@ class TestFlowTrajectoryEdgeCases:
         assert summary["between"] == pytest.approx(0.0, abs=1e-15)
         assert summary["between_share"] == pytest.approx(0.0, abs=1e-12)
         np.testing.assert_allclose(summary["shift_sq"], 0.0, atol=1e-15)
+
+    def test_single_seed_keeps_token_between_and_along_t(self) -> None:
+        r'''One seed: noise split is NaN, other statistics are exact.'''
+        hidden = _make_hidden(
+            n_steps=3, n_batches=2, n_snapshots=3, n_seeds=1,
+        )
+        moments = TimestepMoments(n_steps=3, n_seeds=1)
+        gram = TrajectoryGram(n_steps=3)
+
+        _feed(moments, hidden, [[0, 1, 0], [1, 0, 1]], gram=gram)
+        summary = moments.summary()
+        result = trajectory_statistics(gram.summary(), summary)
+
+        x, _, _ = _normalised(hidden, 1)
+        nu_token = x.mean(axis=(1, 2))
+        nu = x.mean(axis=(1, 2, 3))
+        token = _squared_distance(nu_token, nu[:, None]).mean(axis=1)
+        between = _squared_distance(nu, x.mean(axis=(0, 1, 2, 3))).mean()
+        np.testing.assert_allclose(summary["token"], token, **OPTIONS)
+        np.testing.assert_allclose(summary["between"], between, **OPTIONS)
+        np.testing.assert_allclose(summary["noise"], 0.0, atol=1e-12)
+        np.testing.assert_allclose(
+            summary["weather_noise"], summary["within"] - summary["token"],
+            rtol=1e-10,
+        )
+        for name in (
+                "noise_corrected", "weather_corrected", "noise_share",
+                "weather_share", "channel_noise_variance",
+                "channel_signal_variance", "signal_dispersion",
+                "noise_dispersion",
+        ):
+            assert np.all(np.isnan(summary[name]))
+        assert (
+            summary["between_share"] + summary["token_share"]
+            + summary["weather_noise_share"]
+        ) == pytest.approx(1.0, rel=1e-10)
+        assert np.all(np.isfinite(summary["channel_dispersion"]))
+        np.testing.assert_allclose(
+            result["traj_gram"], _mean_inner(x, x), **OPTIONS,
+        )
+        assert 0.0 < float(result["traj_t_share"]) < 1.0
+
+    def test_single_step_gram_has_no_along_t_part(self) -> None:
+        r'''A one-step trajectory does not move along t.'''
+        hidden = _make_hidden(
+            n_steps=1, n_batches=2, n_snapshots=2, n_seeds=2,
+        )
+        moments = TimestepMoments(n_steps=1, n_seeds=2)
+        gram = TrajectoryGram(n_steps=1)
+
+        _feed(moments, hidden, [[0, 1], [0, 1]], gram=gram)
+        result = trajectory_statistics(gram.summary(), moments.summary())
+
+        np.testing.assert_allclose(result["traj_gram"], [[1.0]], rtol=1e-6)
+        assert result["traj_t_variance"] == pytest.approx(0.0, abs=1e-12)
+        np.testing.assert_allclose(
+            result["traj_token_corr"], [[1.0]], rtol=1e-9,
+        )
