@@ -1020,9 +1020,9 @@ Expected: ImportError on `analyze_swap_balance`.
 #!/bin/env python
 # -*- coding: utf-8 -*-
 #
-# @author: Anonymous, anonymous@example.com
+# @author: Chaopeng Ji, chaopeng.ji@enpc.fr
 #
-#    Copyright (C) 2026  Anonymous
+#    Copyright (C) 2026  Chaopeng Ji
 
 r'''Hydrostatic and geostrophic balance along the swap forecasts.
 
@@ -1741,9 +1741,9 @@ Expected: ImportError on `plot_swap_balance`.
 #!/bin/env python
 # -*- coding: utf-8 -*-
 #
-# @author: Anonymous, anonymous@example.com
+# @author: Chaopeng Ji, chaopeng.ji@enpc.fr
 #
-#    Copyright (C) 2026  Anonymous
+#    Copyright (C) 2026  Chaopeng Ji
 
 r'''Figures of the balance along the swap forecasts.
 

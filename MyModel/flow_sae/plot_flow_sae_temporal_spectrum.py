@@ -1,9 +1,9 @@
 #!/bin/env python
 # -*- coding: utf-8 -*-
 #
-# @author: Anonymous, anonymous@example.com
+# @author: Chaopeng Ji, chaopeng.ji@enpc.fr
 #
-#    Copyright (C) 2026  Anonymous
+#    Copyright (C) 2026  Chaopeng Ji
 
 r'''Temporal power spectra of the flow-SAE features, steps compared.
 
@@ -79,7 +79,7 @@ import pandas as pd
 matplotlib.use("Agg")
 
 # Internal modules
-from evaluation.sae import group_flow_times_by_dominant_feature as gft
+from MyModel.flow_sae import group_flow_times_by_dominant_feature as gft
 from MyModel.flow_sae import plot_flow_sae_feature_maps as pfm
 from evaluation.sae import sae_temporal_spectrum as spectrum
 

@@ -22,7 +22,7 @@ import pytest
 from omegaconf import OmegaConf
 
 # Internal modules
-from evaluation.sae import group_flow_times_by_dominant_feature as gft
+from MyModel.flow_sae import group_flow_times_by_dominant_feature as gft
 from MyModel.flow_sae import plot_flow_sae_temporal_spectrum as pst
 from evaluation.sae import sae_temporal_spectrum as spectrum
 from MyModel.interpret import token_coordinates

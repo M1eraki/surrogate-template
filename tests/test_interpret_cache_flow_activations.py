@@ -687,3 +687,25 @@ class TestCacheFlowActivationsEdgeCases:
         ]
         assert len(progress) == 1
         assert "4 / 5 val snapshots" in progress[0].getMessage()
+
+
+def test_fixed_noise_across_times_and_batches(patched, monkeypatch):
+    captured = []
+    integrate = cfm.euler_trajectory
+
+    def record(network, cond, noise, *args, **kwargs):
+        captured.append(noise.clone())
+        return integrate(network, cond, noise, *args, **kwargs)
+
+    monkeypatch.setattr(cfm, "euler_trajectory", record)
+    out = patched["out_dir"]
+    cfm.flow_cache_task(_make_cfg(out, fixed_noise=True, batch_size=2))
+    assert len(captured) > 1
+    noise = torch.cat(captured)
+    field = torch.randn(noise.shape[1:], generator=torch.Generator().manual_seed(NOISE_SEED))
+    assert torch.equal(noise, field.expand_as(noise))
+    meta = _load_meta(out / "val_meta.npz")
+    assert meta["fixed_noise"] and str(meta["noise_rule"]) == cfm.FIXED_NOISE_RULE
+    assert len(np.unique(meta["times"])) == N_VAL
+    assert not torch.equal(field, cfm.snapshot_noise([1], field.shape, NOISE_SEED + 1,
+                                                     fixed_noise=True)[0])

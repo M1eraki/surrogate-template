@@ -1,5 +1,5 @@
 # -*- coding: utf-8 -*-
-r'''Tests for evaluation/sae/group_flow_times_by_dominant_feature.py.
+r'''Tests for MyModel/flow_sae/group_flow_times_by_dominant_feature.py.
 
 Reuses the small strict flow test cache of the flow feature-map tests
 -- two Euler steps stacked in blocks, 512 tokens, eight six-hourly
@@ -8,14 +8,20 @@ groups the times of each step end to end: scores against direct
 encoding of that step's block only, the period, the files and the
 cross-step comparison; the climatology correlation of each step's
 leading features against a synthetic 64 x 32 climatology, in one
-figure for all steps; plus the parser defaults shared with the
+figure for all steps.  A three-step cache (steps 1, 13 and 25) checks
+the tables of every step, the figure and correlation steps, the
+comparison with the last step and the features stable across the
+steps against direct encoding; synthetic activities check the stable
+table and its figure.  Plus the parser defaults shared with the
 deterministic scripts and the error conditions.
 '''
 
 # System modules
 import pathlib
+from typing import Optional
 
 # External modules
+import matplotlib.pyplot as plt
 import numpy as np
 import pandas as pd
 import pytest
@@ -24,12 +30,13 @@ import xarray as xr
 
 # Internal modules
 from evaluation.sae import correlate_sae_features_with_climatology as corr
-from evaluation.sae import group_flow_times_by_dominant_feature as gft
 from evaluation.sae import group_times_by_dominant_feature as groups
+from MyModel.flow_sae import group_flow_times_by_dominant_feature as gft
 from MyModel.interpret import load_sae_checkpoint
 from tests.test_sae_plot_flow_feature_maps import (
     DICT_NAME,
     N_DICT,
+    N_INPUT,
     N_SNAPSHOTS,
     N_TOKENS,
     SEED,
@@ -38,6 +45,7 @@ from tests.test_sae_plot_flow_feature_maps import (
     _make_direct_codes,
     _make_meta,
     _make_stamps,
+    _make_unix_ns,
 )
 
 
@@ -47,6 +55,10 @@ CORRELATION_STEM = "climatology_correlation_sum_20201231_20210102"
 POSITIONS = 4
 CLOSE = {"rtol": 1e-5, "atol": 1e-6}
 LEVELS = np.array([500, 850], dtype=np.int32)
+# Euler indices of the three-step cache: steps 1, 13 and 25.
+THREE_STEPS = np.array([0, 12, 24])
+THREE_LABEL = "steps01-13-25"
+NO_CORRELATION = ("--correlation-positions",)
 
 
 # -----------------------------------------------------------
@@ -126,6 +138,57 @@ def _make_expected_r(
     return corr.pearson(mean[:, feature], corr.pool_to_tokens(field))
 
 
+def _create_three_step_cache(cache_dir: pathlib.Path) -> pathlib.Path:
+    r'''Write a strict flow test cache of Euler steps 1, 13 and 25.'''
+    times = _make_stamps()
+    rng = np.random.default_rng(seed=SEED)
+    shape = (times.size, N_TOKENS, N_INPUT)
+    blocks = [
+        rng.normal(size=shape) + shift * rng.normal(size=N_INPUT)
+        for shift in (0.0, 1.5, 3.0)
+    ]
+    cache_dir.mkdir(parents=True, exist_ok=True)
+    np.save(
+        cache_dir / "test.npy",
+        np.concatenate(blocks).astype(np.float32),
+    )
+    meta = _make_meta(times)
+    meta.update({
+        "n_snapshots": np.int64(THREE_STEPS.size * times.size),
+        "times": np.tile(_make_unix_ns(times), THREE_STEPS.size),
+        "cached_euler_steps": THREE_STEPS,
+        "cached_pseudo_times": THREE_STEPS / 25.0,
+    })
+    np.savez(cache_dir / "test_meta.npz", **meta)
+    return cache_dir / "test.npy"
+
+
+def _make_activity(
+        ranks: dict,
+        n_active: Optional[dict] = None,
+        n_times: int = 4,
+) -> dict:
+    r'''Return group_step activities with the given ranks per step.'''
+    activity = {}
+    for step, step_ranks in ranks.items():
+        step_ranks = np.asarray(step_ranks, dtype=np.int64)
+        counts = (n_active or {}).get(step, [n_times] * step_ranks.size)
+        activity[step] = {
+            "mean_sum": 100.0 / step_ranks,
+            "rank": step_ranks,
+            "n_active": np.asarray(counts, dtype=np.int64),
+            "n_times": n_times,
+        }
+    return activity
+
+
+def _read_three_step(run: dict, suffix: str) -> pd.DataFrame:
+    r'''Read a cross-step table of the three-step run.'''
+    return pd.read_csv(
+        run["output_dir"] / f"{WHOLE_STEM}_{THREE_LABEL}_{suffix}.csv"
+    )
+
+
 def _make_token_fields() -> list:
     r'''Return two token fields in the layout of climatology_tokens.'''
     rng = np.random.default_rng(seed=SEED)
@@ -173,6 +236,38 @@ def flow_run(tmp_path: pathlib.Path) -> dict:
         "clim_mean_path": clim_mean_path,
         "clim_path": tmp_path / "clim" / "missing.zarr",
         "climatology": _create_climatology(clim_mean_path),
+    }
+
+
+@pytest.fixture()
+def three_step_run(tmp_path: pathlib.Path) -> dict:
+    r'''
+    Write a flow test cache of three Euler steps and a strict SAE.
+
+    Parameters
+    ----------
+    tmp_path : pathlib.Path
+        Pytest fixture providing a temporary directory.
+
+    Returns
+    -------
+    dict
+        The ``cache_dir``, ``cache_path``, ``sae_path``, the
+        ``output_dir`` and missing climatology paths: runs on it skip
+        the correlation.
+    '''
+    cache_dir = tmp_path / "cache"
+    cache_path = _create_three_step_cache(cache_dir)
+    sae_path = _create_sae_checkpoint(
+        cache_dir / DICT_NAME / "sae_best.pt",
+    )
+    return {
+        "cache_dir": cache_dir,
+        "cache_path": cache_path,
+        "sae_path": sae_path,
+        "output_dir": tmp_path / "groups",
+        "clim_mean_path": tmp_path / "clim" / "missing.nc",
+        "clim_path": tmp_path / "clim" / "missing.zarr",
     }
 
 
@@ -354,6 +449,117 @@ class TestGroupFlowTimesFunctional:
         assert not any("residual" in name for name in names)
         assert not any(name.endswith(".npz") for name in names)
 
+    def test_main_correlation_steps_choose_the_panels(
+            self,
+            flow_run: dict,
+    ) -> None:
+        r'''--correlation-steps keeps the correlation of those steps.'''
+        gft.main(_make_argv(flow_run, *WHOLE, "--correlation-steps", "25"))
+
+        output = flow_run["output_dir"]
+        wide = pd.read_csv(output / f"{CORRELATION_STEM}_step25_wide.csv")
+        labels = wide.columns.tolist()[2:]
+        assert len(labels) == 2
+        assert all(label.startswith("Step 25, #") for label in labels)
+        assert not (
+            output / f"{CORRELATION_STEM}_steps01-25_wide.csv"
+        ).exists()
+
+    def test_main_three_steps_write_tables_of_every_step(
+            self,
+            three_step_run: dict,
+    ) -> None:
+        r'''Every step gets its tables; the first and last its figures.'''
+        gft.main(_make_argv(three_step_run, *WHOLE, *NO_CORRELATION))
+
+        output = three_step_run["output_dir"]
+        for step in (1, 13, 25):
+            for suffix in ("times.csv", "groups.csv", "summary.csv"):
+                path = output / f"{WHOLE_STEM}_step{step:02d}_{suffix}"
+                assert path.exists()
+        figures = sorted(
+            path.name for path in output.glob(f"{WHOLE_STEM}_step??_*.png")
+        )
+        assert figures == sorted(
+            f"{WHOLE_STEM}_step{step:02d}_{name}"
+            for step in (1, 25)
+            for name in ("positions1-2-3.png", "position4.png")
+        )
+        assert (
+            output / f"{WHOLE_STEM}_{THREE_LABEL}_stable_features.png"
+        ).exists()
+
+    def test_main_compares_every_step_with_the_last(
+            self,
+            three_step_run: dict,
+    ) -> None:
+        r'''Steps 1 and 13 are each compared with step 25.'''
+        gft.main(_make_argv(three_step_run, *WHOLE, *NO_CORRELATION))
+
+        comparison = _read_three_step(three_step_run, "comparison")
+        pairs = sorted(set(zip(comparison["step_a"], comparison["step_b"])))
+        assert pairs == [(1, 25), (13, 25)]
+        late = _read_times(three_step_run, WHOLE_STEM, 25)
+        for row in comparison.itertuples():
+            early = _read_times(three_step_run, WHOLE_STEM, row.step_a)
+            column = f"feature_{row.position}"
+            assert row.same_feature_fraction == pytest.approx(
+                float((early[column] == late[column]).mean())
+            )
+
+    def test_main_stable_features_match_direct_encoding(
+            self,
+            three_step_run: dict,
+    ) -> None:
+        r'''Active features, ranks and means are those of each block.'''
+        gft.main(_make_argv(three_step_run, *WHOLE, *NO_CORRELATION))
+
+        table = _read_three_step(three_step_run, "stable_features")
+        sums = [
+            _make_direct_codes(three_step_run, block).sum(axis=1)
+            for block in range(THREE_STEPS.size)
+        ]
+        active = np.all([(step_sums > 0).all(axis=0) for step_sums in sums],
+                        axis=0)
+        assert sorted(table["feature"]) == np.flatnonzero(active).tolist()
+        indexed = table.set_index("feature")
+        features = indexed.index.to_numpy()
+        for block, step in enumerate((1, 13, 25)):
+            np.testing.assert_array_equal(
+                indexed[f"rank_step{step:02d}"].to_numpy(),
+                groups.total_ranks(sums[block].sum(axis=0))[features],
+            )
+            np.testing.assert_allclose(
+                indexed[f"mean_sum_step{step:02d}"].to_numpy(),
+                sums[block].mean(axis=0)[features], **CLOSE,
+            )
+        ranks = indexed[
+            [f"rank_step{step:02d}" for step in (1, 13, 25)]
+        ].to_numpy()
+        np.testing.assert_array_equal(
+            indexed["stable"].to_numpy(),
+            ranks.max(axis=1) == ranks.min(axis=1),
+        )
+
+    def test_main_figure_steps_choose_the_drawn_steps(
+            self,
+            three_step_run: dict,
+    ) -> None:
+        r'''--figure-steps draws the group figures of those steps only.'''
+        gft.main(_make_argv(
+            three_step_run, *WHOLE, *NO_CORRELATION, "--figure-steps", "13",
+        ))
+
+        figures = sorted(
+            path.name for path in three_step_run["output_dir"].glob(
+                f"{WHOLE_STEM}_step??_*.png"
+            )
+        )
+        assert figures == [
+            f"{WHOLE_STEM}_step13_position4.png",
+            f"{WHOLE_STEM}_step13_positions1-2-3.png",
+        ]
+
 
 # -----------------------------------------------------------
 # Unit tests
@@ -414,17 +620,19 @@ class TestGroupFlowTimesUnittest:
         rows = np.load(flow_run["cache_path"])[:N_SNAPSHOTS]
         device = torch.device("cpu")
 
-        scores, features, totals, mean = gft.score_times_with_mean(
+        scores, features, totals, mean, active = gft.score_times_with_mean(
             sae, rows, device, 3, "max", 5,
         )
 
         expected = groups.score_times(sae, rows, device, 3, "max", 5)
+        codes = _make_direct_codes(flow_run, 0)
         np.testing.assert_array_equal(features, expected[1])
         np.testing.assert_allclose(scores, expected[0], **CLOSE)
         np.testing.assert_allclose(totals, expected[2], **CLOSE)
         assert mean.shape == (N_TOKENS, N_DICT)
-        np.testing.assert_allclose(
-            mean, _make_direct_codes(flow_run, 0).mean(axis=0), **CLOSE,
+        np.testing.assert_allclose(mean, codes.mean(axis=0), **CLOSE)
+        np.testing.assert_array_equal(
+            active, (codes.sum(axis=1) > 0).sum(axis=0),
         )
 
     def test_correlation_features_take_largest_groups(self) -> None:
@@ -556,6 +764,145 @@ class TestGroupFlowTimesUnittest:
             "stem_positions1.png", "stem_position2.png",
         ]
         assert all(path.exists() for path in written)
+
+    def test_parser_defaults_read_the_all_step_cache(self) -> None:
+        r'''The all-step cache, first and last step, the same rank.'''
+        args = gft.build_parser().parse_args([])
+
+        assert args.cache_path == gft.ALL_STEPS_CACHE_PATH
+        assert gft.ALL_STEPS_CACHE_PATH.parts[-4:] == (
+            "flow_sae", "layer7_flow003_strict", "all_steps", "test.npy",
+        )
+        assert args.figure_steps is None
+        assert args.correlation_steps is None
+        assert (args.rank_tolerance, args.background_top) == (0, 20)
+
+    def test_resolve_steps_defaults_to_first_and_last(self) -> None:
+        r'''None takes the ends; given steps are kept if selected.'''
+        cached = [1, 13, 25]
+
+        assert gft._resolve_steps(None, [25, 1, 13], cached, "-x") == [1, 25]
+        assert gft._resolve_steps(None, [13], cached, "-x") == [13]
+        assert gft._resolve_steps([13, 25], [1, 13], cached, "-x") == [13]
+        assert gft._resolve_steps([], [1, 13], cached, "-x") == []
+
+    def test_steps_label_names_consecutive_steps(self) -> None:
+        r'''Three or more consecutive steps are named by their ends.'''
+        assert gft._steps_label(range(1, 26)) == "steps01to25"
+        assert gft._steps_label([1, 13, 25]) == "steps01-13-25"
+        assert gft._steps_label([24, 25]) == "steps24-25"
+
+    def test_compare_steps_pairs_every_step_with_reference(self) -> None:
+        r'''With a reference, every other step is compared with it.'''
+        stamps = _make_stamps(4)
+        features = {
+            1: [[5, 1], [5, 2], [5, 1], [6, 1]],
+            13: [[5, 1], [6, 1], [6, 1], [6, 2]],
+            25: [[5, 2], [5, 1], [6, 1], [6, 1]],
+        }
+        tables = {
+            step: groups.time_table(
+                stamps, np.ones((4, 2)), np.array(step_features),
+            )
+            for step, step_features in features.items()
+        }
+        summaries = {
+            step: groups.summary_table(
+                groups.group_table(table, np.arange(1, 8), 1),
+            )
+            for step, table in tables.items()
+        }
+
+        comparison = gft.compare_steps(tables, summaries, reference=25)
+
+        assert list(zip(comparison["step_a"], comparison["step_b"])) == [
+            (1, 25), (13, 25),
+        ]
+        assert comparison["same_feature_fraction"].tolist() == [0.75, 0.75]
+
+    def test_stable_feature_table_keeps_features_active_throughout(
+            self,
+    ) -> None:
+        r'''Only features active at every step are listed, by mean rank.'''
+        activity = _make_activity(
+            {1: [1, 2, 3, 4], 13: [1, 3, 2, 4], 25: [1, 2, 4, 3]},
+            n_active={13: [4, 4, 4, 3]},
+        )
+
+        table = gft.stable_feature_table(activity)
+
+        assert table["feature"].tolist() == [0, 1, 2]
+        assert table["stable"].tolist() == [True, False, False]
+        assert table["rank_spread"].tolist() == [0, 1, 2]
+        assert table.columns.tolist()[6:] == [
+            "rank_step01", "rank_step13", "rank_step25",
+            "mean_sum_step01", "mean_sum_step13", "mean_sum_step25",
+        ]
+        np.testing.assert_allclose(
+            table["mean_sum_step13"].to_numpy(), [100.0, 100.0 / 3, 50.0],
+        )
+
+    def test_stable_feature_table_tolerance_widens_stability(self) -> None:
+        r'''A tolerance of 1 also keeps ranks that move by one.'''
+        activity = _make_activity(
+            {1: [1, 2, 3], 13: [1, 3, 2], 25: [1, 2, 4]},
+        )
+
+        table = gft.stable_feature_table(activity, tolerance=1)
+
+        assert table["stable"].tolist() == [True, True, False]
+
+    def test_plot_stable_features_draws_stable_and_background(
+            self,
+            tmp_path: pathlib.Path,
+    ) -> None:
+        r'''Stable features in colour; near ones in grey; far ones not.'''
+        table = gft.stable_feature_table(
+            _make_activity({1: [1, 2, 3, 40], 25: [1, 3, 2, 41]}),
+        )
+
+        figure = gft.plot_stable_features(
+            table, [1, 25], tmp_path / "stable.png", background_top=3,
+            dpi=20,
+        )
+
+        rank_axis, sum_axis = figure.axes
+        lines = rank_axis.get_lines()
+        assert [line.get_color() for line in lines] == [
+            gft.BACKGROUND_COLOR, gft.BACKGROUND_COLOR, gft.STABLE_COLORS[0],
+        ]
+        np.testing.assert_allclose(lines[2].get_ydata(), [1.0, 1.0])
+        np.testing.assert_allclose(
+            sum_axis.get_lines()[2].get_ydata(), [100.0, 100.0],
+        )
+        labels = [text.get_text() for text in figure.legends[0].get_texts()]
+        assert labels == [
+            "#0 (rank 1)",
+            "Other features active throughout, best rank <= 3",
+        ]
+        assert rank_axis.yaxis_inverted()
+        assert rank_axis.get_yscale() == "linear"
+        assert sum_axis.get_yscale() == "log"
+        assert (tmp_path / "stable.png").exists()
+        plt.close(figure)
+
+    def test_plot_stable_features_uses_log_axis_for_far_ranks(
+            self,
+            tmp_path: pathlib.Path,
+    ) -> None:
+        r'''Ranks beyond LOG_RANK_ABOVE are drawn on a log axis.'''
+        table = gft.stable_feature_table(
+            _make_activity({1: [1, 50], 25: [1, 60]}),
+        )
+
+        figure = gft.plot_stable_features(
+            table, [1, 25], tmp_path / "stable.png", background_top=100,
+            dpi=20,
+        )
+
+        assert figure.axes[0].get_yscale() == "log"
+        assert figure.axes[0].yaxis_inverted()
+        plt.close(figure)
 
 
 # -----------------------------------------------------------
@@ -737,6 +1084,62 @@ class TestGroupFlowTimesErrors:
                 _SaeStub(), np.zeros((2, N_TOKENS, 8)), "cpu", 2, "mean",
             )
 
+    def test_main_rejects_uncached_figure_step(self, flow_run: dict) -> None:
+        r'''A figure step the cache does not hold is refused.'''
+        with pytest.raises(
+                ValueError, match=r"--figure-steps \[3\] are not cached",
+        ):
+            gft.main(_make_argv(flow_run, *WHOLE, "--figure-steps", "3"))
+
+    def test_main_rejects_uncached_correlation_step(
+            self,
+            flow_run: dict,
+    ) -> None:
+        r'''A correlation step the cache does not hold is refused.'''
+        with pytest.raises(
+                ValueError, match=r"--correlation-steps \[7\] are not cached",
+        ):
+            gft.main(_make_argv(
+                flow_run, *WHOLE, "--correlation-steps", "7",
+            ))
+
+    def test_main_rejects_negative_rank_tolerance(
+            self,
+            flow_run: dict,
+    ) -> None:
+        r'''A negative rank tolerance is refused before any encoding.'''
+        with pytest.raises(
+                ValueError, match="--rank-tolerance must be at least 0",
+        ):
+            gft.main(_make_argv(flow_run, *WHOLE, "--rank-tolerance", "-1"))
+
+    def test_stable_feature_table_rejects_unequal_times(self) -> None:
+        r'''Steps over different numbers of times cannot be compared.'''
+        activity = _make_activity({1: [1, 2]})
+        activity.update(_make_activity({25: [1, 2]}, n_times=5))
+
+        with pytest.raises(ValueError, match="different numbers of times"):
+            gft.stable_feature_table(activity)
+
+    def test_stable_feature_table_rejects_negative_tolerance(self) -> None:
+        r'''A negative tolerance is refused.'''
+        with pytest.raises(ValueError, match="at least 0"):
+            gft.stable_feature_table(_make_activity({1: [1]}), -1)
+
+    def test_stable_feature_table_rejects_no_step(self) -> None:
+        r'''Without a step there is nothing to compare.'''
+        with pytest.raises(ValueError, match="No step"):
+            gft.stable_feature_table({})
+
+    def test_compare_steps_rejects_ungrouped_reference(self) -> None:
+        r'''The reference has to be one of the grouped steps.'''
+        times = groups.time_table(
+            _make_stamps(2), np.ones((2, 2)), np.array([[5, 1], [5, 2]]),
+        )
+
+        with pytest.raises(ValueError, match="Reference step 25"):
+            gft.compare_steps({1: times}, {}, reference=25)
+
 
 # -----------------------------------------------------------
 # Edge cases
@@ -821,3 +1224,71 @@ class TestGroupFlowTimesEdgeCases:
             "Step 1", "Step 25",
         ]
         assert all(label.endswith("(1st)") for label in labels)
+
+    def test_main_without_figure_steps_draws_only_stable_figure(
+            self,
+            three_step_run: dict,
+    ) -> None:
+        r'''An empty --figure-steps leaves the stable figure alone.'''
+        gft.main(_make_argv(
+            three_step_run, *WHOLE, *NO_CORRELATION, "--figure-steps",
+        ))
+
+        output = three_step_run["output_dir"]
+        figures = sorted(path.name for path in output.glob("*.png"))
+        assert figures == [f"{WHOLE_STEM}_{THREE_LABEL}_stable_features.png"]
+        assert (output / f"{WHOLE_STEM}_step13_groups.csv").exists()
+
+    def test_stable_feature_table_without_active_feature_is_empty(
+            self,
+    ) -> None:
+        r'''No feature active at every time gives an empty table.'''
+        activity = _make_activity(
+            {1: [1, 2], 25: [2, 1]}, n_active={1: [3, 0]},
+        )
+
+        table = gft.stable_feature_table(activity)
+
+        assert table.empty
+        assert "rank_step01" in table.columns
+        assert "mean_sum_step25" in table.columns
+
+    def test_plot_stable_features_without_features_says_so(
+            self,
+            tmp_path: pathlib.Path,
+    ) -> None:
+        r'''An empty table draws a figure that says why it is empty.'''
+        table = gft.stable_feature_table(
+            _make_activity({1: [1, 2], 25: [2, 1]}, n_active={1: [0, 0]}),
+        )
+
+        figure = gft.plot_stable_features(
+            table, [1, 25], tmp_path / "empty.png", dpi=20,
+        )
+
+        texts = [text.get_text() for text in figure.axes[0].texts]
+        assert texts == ["No feature is active at every time and step"]
+        assert figure.legends == []
+        assert (tmp_path / "empty.png").exists()
+        plt.close(figure)
+
+    def test_plot_stable_features_without_drawn_feature_says_so(
+            self,
+            tmp_path: pathlib.Path,
+    ) -> None:
+        r'''Features neither stable nor near the top leave a message.'''
+        table = gft.stable_feature_table(
+            _make_activity({1: [5, 6], 25: [6, 5]}),
+        )
+
+        figure = gft.plot_stable_features(
+            table, [1, 25], tmp_path / "none.png", background_top=1,
+            dpi=20,
+        )
+
+        texts = [text.get_text() for text in figure.axes[1].texts]
+        assert texts == ["No feature to draw"]
+        assert figure.axes[0].get_title() == (
+            "0 stable of 2 features active throughout"
+        )
+        plt.close(figure)

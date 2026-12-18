@@ -1,9 +1,9 @@
 #!/bin/env python
 # -*- coding: utf-8 -*-
 #
-# @author: Anonymous, anonymous@example.com
+# @author: Chaopeng Ji, chaopeng.ji@enpc.fr
 #
-#    Copyright (C) 2026  Anonymous
+#    Copyright (C) 2026  Chaopeng Ji
 
 r'''Stage 2 of the SAE workflow: train a dictionary from the cache.
 
@@ -354,7 +354,8 @@ def _build_scheduler(
     r'''
     Build a linear warmup followed by cosine decay to ``min_lr``.
 
-    The learning rate rises linearly from ``lr / warmup_steps`` to
+    The learning rate rises linearly from ``start_lr`` (default
+    ``lr / warmup_steps``) to
     ``lr`` over the first ``warmup_steps`` steps, then follows half a
     cosine from ``lr`` down to ``min_lr`` at the last step.
 
@@ -374,7 +375,8 @@ def _build_scheduler(
     Raises
     ------
     ValueError
-        If ``min_lr`` is negative or larger than ``lr``.
+        If the start or minimum rate falls outside [0, lr], or the
+        requested warmup has too few steps for two distinct rates.
     '''
     import math
 
@@ -388,6 +390,13 @@ def _build_scheduler(
         raise ValueError(
             f"min_lr={min_lr} must lie in [0, lr={base_lr}]."
         )
+    start = cfg.get("start_lr", None)
+    if start is not None:
+        start = float(start)
+        if not 0.0 <= start <= base_lr:
+            raise ValueError(f"start_lr={start} must lie in [0, lr={base_lr}].")
+        if warmup < 2 and start != base_lr:
+            raise ValueError("A distinct start_lr requires warmup_steps >= 2.")
     # LambdaLR scales the base rate, so the floor is expressed as a
     # fraction of it. The sweep overrides lr per dictionary size, and
     # an absolute min_lr keeps the same floor for every grid point.
@@ -408,6 +417,9 @@ def _build_scheduler(
             Multiplier applied to the base learning rate.
         '''
         if step < warmup:
+            if start is not None and warmup > 1 and base_lr > 0:
+                fraction = step / (warmup - 1)
+                return (1.0 - fraction) * (start / base_lr) + fraction
             return float(step + 1) / float(warmup)
         # The last step (total - 1) lands exactly on min_lr.
         span = max(1, total - 1 - warmup)
@@ -753,6 +765,7 @@ def train_task(cfg: DictConfig) -> None:
                 "freeze_decoder": freeze_decoder,
                 "batch_size": int(cfg.batch_size),
                 "lr": float(cfg.lr),
+                "start_lr": float(optimiser.param_groups[0]["lr"]),
                 "betas": list(betas),
                 "eps": float(cfg.eps),
                 "weight_decay": float(cfg.weight_decay),

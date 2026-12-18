@@ -1,9 +1,9 @@
 #!/bin/env python
 # -*- coding: utf-8 -*-
 #
-# @author: Anonymous, anonymous@example.com
+# @author: Chaopeng Ji, chaopeng.ji@enpc.fr
 #
-#    Copyright (C) 2026  Anonymous
+#    Copyright (C) 2026  Chaopeng Ji
 
 r'''Reconstruction fidelity of the flow SAE along the Euler trajectory.
 
@@ -32,7 +32,10 @@ Activations
     .npy file, or be "off" to force live integration. Only auto mode
     falls back to live integration when the cache is absent. A partial
     or incompatible cache is rejected. Both paths check the first batch
-    against EVAL_CACHE. The 25-step float32 cache takes about 153 GB.
+    against EVAL_CACHE for timestamp-seeded data. For fixed noise pass
+    ALL_STEPS_CACHE explicitly and keep the original EVAL_CACHE for the
+    time/grid checks only. Training steps come from TRAIN_CACHE. Use a
+    separate OUTPUT_PATH to keep the original figure and statistics.
 
 FVE, per step ``n``
     ``1 - sum ||x - x_hat||^2 / sum ||x - x_bar_n||^2`` over all token
@@ -130,6 +133,7 @@ from MyModel.interpret.cache_activations import (
     _load_module,
 )
 from MyModel.interpret.cache_flow_activations import (
+    FIXED_NOISE_RULE,
     _flow_activations,
     _validate_flow_module,
 )
@@ -790,16 +794,20 @@ def _evaluate_cached(
     print(f"Reading {path}: {indices.size} of {n} snapshots x {n_steps} "
           f"Euler steps, block {int(meta['layer_index'])}, "
           f"noise_seed {int(meta['noise_seed'])}")
-    first = indices[:BATCH_SIZE]
-    endpoints = {
-        int(step): torch.from_numpy(cache[int(step) * n + first])
-        for step in meta["cached_euler_steps"]
-    }
-    errors = _check_against_cache(
-        endpoints, first, meta["times"][first], original, meta,
-    )
-    print("Cache check passed, relative errors "
-          + ", ".join(f"{error:.2e}" for error in errors))
+    if bool(meta.get("fixed_noise", False)):
+        errors = []
+        print("Fixed noise: trajectory metadata checked. No independent fixed-noise endpoints.")
+    else:
+        first = indices[:BATCH_SIZE]
+        endpoints = {
+            int(step): torch.from_numpy(cache[int(step) * n + first])
+            for step in meta["cached_euler_steps"]
+        }
+        errors = _check_against_cache(
+            endpoints, first, meta["times"][first], original, meta,
+        )
+        print("Cache check passed, relative errors "
+              + ", ".join(f"{error:.2e}" for error in errors))
     totals = StepTotals(
         n_steps, int(sae.n_input), device, with_pca=basis is not None,
     )
@@ -1511,6 +1519,25 @@ def main() -> None:
     print(f"Device: {device}")
     meta = _load_meta(EVAL_CACHE)
     _validate_flow_meta(meta, EVAL_CACHE)
+    eval_path = EVAL_CACHE
+    trained_steps = meta["cached_euler_steps"]
+    if full_path is not None and ALL_STEPS_CACHE != "auto":
+        full_meta = _load_meta(full_path)
+        if bool(full_meta.get("fixed_noise", False)):
+            if str(full_meta["noise_rule"]) != FIXED_NOISE_RULE:
+                raise ValueError("Unexpected fixed noise_rule")
+            training = _load_meta(TRAIN_CACHE)
+            _validate_flow_meta(training, TRAIN_CACHE)
+            for key in ("layer_index", "integration_steps", "normalisation_mode"):
+                if not np.array_equal(training[key], meta[key]):
+                    raise ValueError(f"{key} differs between training and evaluation")
+            trained_steps = training["cached_euler_steps"]
+            # Keep the original timestamps, checkpoint and geometry as references.
+            meta = dict(meta, fixed_noise=True, noise_seed=full_meta["noise_seed"],
+                        noise_rule=full_meta["noise_rule"])
+            eval_path = full_path
+    if bool(meta.get("fixed_noise", False)) and full_path is None:
+        raise ValueError("Fixed noise requires an explicit ALL_STEPS_CACHE")
     mode = str(meta["normalisation_mode"])
     sae_path = CACHE_DIR / DICT_NAME / SAE_CHECKPOINT
     sae = load_sae_checkpoint(str(sae_path), map_location="cpu").to(device)
@@ -1561,7 +1588,7 @@ def main() -> None:
             log_every=LOG_EVERY,
         )
     stats.update({
-        "trained_steps": np.asarray(meta["cached_euler_steps"]),
+        "trained_steps": np.asarray(trained_steps),
         "eval_indices": indices,
         "eval_stride": np.int64(EVAL_STRIDE),
         "k": np.int64(sae.k),
@@ -1570,7 +1597,9 @@ def main() -> None:
         "pca_snapshots": np.int64(pareto.PCA_SNAPSHOTS),
         "noise_seed": np.int64(meta["noise_seed"]),
         "sae_path": np.asarray(str(sae_path)),
-        "eval_cache": np.asarray(str(EVAL_CACHE)),
+        "eval_cache": np.asarray(str(eval_path)),
+        "fixed_noise": np.asarray(bool(meta.get("fixed_noise", False))),
+        "noise_rule": np.asarray(meta.get("noise_rule", "")),
         "train_cache": np.asarray(str(TRAIN_CACHE)),
     })
     save_stats(STATS_PATH, stats)

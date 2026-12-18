@@ -1,7 +1,7 @@
 #!/bin/env python
 # -*- coding: utf-8 -*-
-# @author: Anonymous, anonymous@example.com
-# Copyright (C) 2026 Anonymous
+# @author: Chaopeng Ji, chaopeng.ji@enpc.fr
+# Copyright (C) 2026 Chaopeng Ji
 r'''GraphCast-style SAE behavior and legacy isolation regressions.'''
 
 # System modules

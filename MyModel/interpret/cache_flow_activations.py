@@ -1,9 +1,9 @@
 #!/bin/env python
 # -*- coding: utf-8 -*-
 #
-# @author: Anonymous, anonymous@example.com
+# @author: Chaopeng Ji, chaopeng.ji@enpc.fr
 #
-#    Copyright (C) 2026  Anonymous
+#    Copyright (C) 2026  Chaopeng Ji
 
 r'''Stage 1 of the flow SAE workflow: cache Euler-step activations.
 
@@ -19,7 +19,9 @@ calls listed in ``euler_steps``: by default ``[0, 24]``, the first call
 sampled residual itself; no network call happens there.
 
 Noise
-    Every snapshot is integrated once.  Its initial noise comes from
+    Every snapshot is integrated once. With fixed_noise=true all times
+    share one Gaussian draw seeded by noise_seed alone. Otherwise each
+    snapshot draws from
     its own generator, seeded from ``noise_seed`` and the timestamp of
     its initial condition (:func:`snapshot_noise_seed`).  The noise of
     a snapshot therefore does not depend on the batch size, the loader
@@ -123,6 +125,12 @@ NOISE_RULE = (
 )
 
 
+FIXED_NOISE_RULE = (
+    "One shared noise_std * torch.randn(shape) from a CPU generator "
+    "seeded with noise_seed alone, identical at every initial time"
+)
+
+
 def snapshot_noise_seed(noise_seed: int, time_value: float) -> int:
     r'''
     Return the generator seed of one snapshot's initial noise.
@@ -174,11 +182,12 @@ def snapshot_noise(
         shape: Sequence[int],
         noise_seed: int,
         noise_std: float = 1.0,
+        fixed_noise: bool = False,
 ) -> torch.Tensor:
     r'''
-    Draw the initial noise of every snapshot from its own generator.
+    Draw initial noise independently by timestamp or share a single field.
 
-    Row ``i`` is ``noise_std * torch.randn(shape)`` drawn from a CPU
+    By default row ``i`` is ``noise_std * torch.randn(shape)`` drawn from a CPU
     generator seeded with :func:`snapshot_noise_seed` of ``times[i]``,
     so a snapshot gets the same noise in any batch, order or split.
 
@@ -192,6 +201,8 @@ def snapshot_noise(
         Run-wide seed.
     noise_std : float, optional, default = 1.0
         Standard deviation of the noise, ``sqrt(noise_variance)``.
+    fixed_noise : bool
+        Recreate the same field in every batch independently of time.
 
     Returns
     -------
@@ -210,6 +221,12 @@ def snapshot_noise(
     '''
     values = torch.as_tensor(times, dtype=torch.float64).reshape(-1)
     shape = tuple(int(size) for size in shape)
+    if fixed_noise:
+        if int(noise_seed) < 0 or not torch.isfinite(values).all():
+            raise ValueError("Expected finite timestamps and a non-negative seed")
+        generator = torch.Generator(device="cpu").manual_seed(int(noise_seed))
+        field = torch.randn(shape, generator=generator, dtype=torch.float32, device="cpu")
+        return (field * float(noise_std)).expand(values.numel(), *shape)
     noise = torch.empty((values.numel(), *shape), dtype=torch.float32)
     for row, value in enumerate(values.tolist()):
         generator = torch.Generator().manual_seed(
@@ -311,6 +328,7 @@ def _flow_activations(
         device: torch.device,
         euler_steps: Sequence[int],
         noise_seed: int,
+        fixed_noise: bool = False,
 ) -> Tuple[List[torch.Tensor], torch.Tensor]:
     r'''
     Integrate one batch and return the activations of the cached steps.
@@ -335,6 +353,8 @@ def _flow_activations(
         Resolved step indices to keep, increasing.
     noise_seed : int
         Run-wide noise seed.
+    fixed_noise : bool
+        Share the initial noise field across all timestamps.
 
     Returns
     -------
@@ -364,6 +384,7 @@ def _flow_activations(
     times = batch["time"][:, :-1][:, -1].double().cpu()
     noise = snapshot_noise(
         times, tuple(cond_norm.shape[1:]), noise_seed, module.noise_std,
+        fixed_noise=fixed_noise,
     ).to(cond_norm)
     wanted = set(euler_steps)
     captured: Dict[int, torch.Tensor] = {}
@@ -501,6 +522,7 @@ def _write_flow_cache(
                 break
             activations, batch_times = _flow_activations(
                 module, batch, recorder, device, euler_steps, noise_seed,
+                fixed_noise=cfg.get("fixed_noise", False),
             )
             size = min(int(batch_times.shape[0]), n_target - cursor)
             if cache is None:
@@ -607,7 +629,10 @@ def _flow_metadata(
         "n_dataset_snapshots": np.int64(n_cached),
         "noise_seed": np.int64(cfg.noise_seed),
         "noise_variance": np.float64(float(module.noise_std) ** 2),
-        "noise_rule": np.asarray(NOISE_RULE),
+        "fixed_noise": bool(cfg.get("fixed_noise", False)),
+        "noise_rule": np.asarray(
+            FIXED_NOISE_RULE if cfg.get("fixed_noise", False) else NOISE_RULE
+        ),
     }
 
 

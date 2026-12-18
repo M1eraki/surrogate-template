@@ -8,7 +8,7 @@ version = "0.1"
 description = "Surrogate modelling with PyTorch made easy."
 readme = "readme.md"
 requires-python = ">=3.9"
-authors = [{ name = "Anonymous", email = "anonymous@example.com" }]
+authors = [{ name = "Chaopeng Ji", email = "chaopeng.ji@enpc.fr" }]
 license = { text = "MIT" }
 dependencies = []
 

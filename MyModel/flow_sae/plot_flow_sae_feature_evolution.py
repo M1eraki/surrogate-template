@@ -1,6 +1,6 @@
 """Run python -m MyModel.flow_sae.plot_flow_sae_feature_evolution.
 
-All 25 pre-update Euler states, test year 2020. Rates use every snapshot
+All 25 pre-update Euler states, 2020 by default or --full-test for all cached dates. Rates use every snapshot
 and spatial token. Cached mean_act averages only nonzero codes.
 Heatmap (b) includes zeros by multiplying mean_act by the firing rate.
 """
@@ -42,18 +42,25 @@ def collect(args):
     maps._validate_flow_meta(meta, args.cache, 7)
     maps._validate_cache(cache, meta, args.cache)
     stamps = maps._snapshot_times(meta, len(cache))
-    first, stop, start, end = maps._resolve_period(stamps, "2020-01-01", "2021-01-01")
+    bounds = ("", "") if args.full_test else ("2020-01-01", "2021-01-01")
+    first, stop, start, end = maps._resolve_period(stamps, *bounds)
     steps = maps._select_steps(meta)
     if (str(meta["split"]) != "test" or int(meta["integration_steps"]) != 25
             or [s for _, s, _ in steps] != list(range(1, 26))
             or not np.allclose([t for _, _, t in steps], np.arange(25) / 25)
             or not np.array_equal(stamps[first:stop], np.arange(start, end, np.timedelta64(6, "h")))):
-        raise ValueError("Expected complete 6-hourly 2020 test data for all 25 Euler steps")
-    out = args.output or dictionary_output_dir(args.sae) / "feature_evolution" / "test2020"
+        raise ValueError("Expected complete 6-hourly test data for all 25 Euler steps")
+    fixed = bool(meta.get("fixed_noise", False))
+    label = "test_all" if args.full_test else "test2020"
+    if fixed:
+        label += f"_fixed_noise_seed{int(meta['noise_seed'])}"
+    out = args.output or dictionary_output_dir(args.sae) / "feature_evolution" / label
     out.mkdir(parents=True, exist_ok=True)
     info = dict(period_start=str(start), period_end=str(end), n_snapshots=stop-first,
                 n_tokens=cache.shape[1], noise_seed=meta["noise_seed"],
                 noise_variance=meta["noise_variance"], flow_checkpoint=meta["ckpt_path"])
+    if fixed or args.full_test:
+        info.update(fixed_noise=fixed, noise_rule=meta["noise_rule"])
     for name, path in [("cache", args.cache), ("sae", args.sae),
                        ("meta", args.cache.with_name(args.cache.stem + "_meta.npz"))]:
         info[name + "_path"] = str(path.resolve())
@@ -88,6 +95,8 @@ def parser():
     p.add_argument("--cache", type=Path, default=RESULTS_DIR / "layer7_flow003_strict/all_steps/test.npy")
     p.add_argument("--sae", type=Path, default=maps.CACHE_DIR / "dict_m8192_k256/sae_best.pt")
     p.add_argument("--output", type=Path)
+    p.add_argument("--full-test", action="store_true",
+                   help="Use every cached test time instead of calendar 2020.")
     p.add_argument("--refresh", action="store_true")
     p.add_argument("--batch-size", type=int, default=8)
     p.add_argument("--device", default="cuda" if torch.cuda.is_available() else "cpu")
@@ -147,7 +156,7 @@ def plot_heatmap(out, data, stats, title, ticks):
     order = np.argsort(stats["heatmap_rank"])
     fired = order[stats["peak_rate"][order] > 0]
     if not len(fired):
-        raise ValueError("No feature fired in the selected year")
+        raise ValueError("No feature fired in the selected period")
     fig = Figure(figsize=(12, 8), layout="constrained")
     fig.suptitle(title, fontsize=15)
     axes = fig.subplots(1, 2, sharey=True)
@@ -173,7 +182,12 @@ def plot(out, data, stats):
     steps = data["euler_step"]
     rate = data["fire_rate"]
     ticks = [1, 5, 10, 15, 20, 25]
-    title = f"Flow SAE  ·  Layer 7  ·  m={data['n_dict']}, k={data['k']}  ·  Test 2020"
+    first_year = str(data["period_start"])[:4]
+    last_year = str(np.datetime64(str(data["period_end"])) - np.timedelta64(6, "h"))[:4]
+    years = first_year if first_year == last_year else f"{first_year}–{last_year}"
+    title = f"Flow SAE  ·  Layer 7  ·  m={data['n_dict']}, k={data['k']}  ·  Test {years}"
+    if data.get("fixed_noise", False):
+        title += f"\nFixed initial noise  ·  Seed {int(data['noise_seed'])}"
     plot_heatmap(out, data, stats, title, ticks)
 
     candidates = np.flatnonzero(stats["candidate"])

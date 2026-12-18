@@ -1,0 +1,9 @@
+# @package _global_
+# Same 25 test blocks as sae_cache_flow_test_all, with one shared noise field.
+defaults:
+  - sae_cache_flow_test_all
+  - _self_
+
+fixed_noise: true
+out_dir: data/flow_sae/layer${layer_index}_flow003_strict/all_steps_fixed_noise_seed${noise_seed}
+exp_name: "test_all_fixed_seed${noise_seed}_l${layer_index}_flow003_${now:%Y-%m-%d}_${now:%H-%M-%S}"

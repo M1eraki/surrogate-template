@@ -264,9 +264,9 @@ constants and the hydrostatic functions; Task 2 appends the rest):
 #!/bin/env python
 # -*- coding: utf-8 -*-
 #
-# @author: Anonymous, anonymous@example.com
+# @author: Chaopeng Ji, chaopeng.ji@enpc.fr
 #
-#    Copyright (C) 2026  Anonymous
+#    Copyright (C) 2026  Chaopeng Ji
 
 r'''Formulas of hydrostatic and geostrophic balance on a lat-lon grid.
 
@@ -1433,9 +1433,9 @@ docstring already describes both.
 #!/bin/env python
 # -*- coding: utf-8 -*-
 #
-# @author: Anonymous, anonymous@example.com
+# @author: Chaopeng Ji, chaopeng.ji@enpc.fr
 #
-#    Copyright (C) 2026  Anonymous
+#    Copyright (C) 2026  Chaopeng Ji
 
 r'''Data, units, region and area-weighted statistics of the balance checks.
 
@@ -2901,9 +2901,9 @@ Expected: an ImportError on `analyze_era5_hydrostatic_balance`.
 #!/bin/env python
 # -*- coding: utf-8 -*-
 #
-# @author: Anonymous, anonymous@example.com
+# @author: Chaopeng Ji, chaopeng.ji@enpc.fr
 #
-#    Copyright (C) 2026  Anonymous
+#    Copyright (C) 2026  Chaopeng Ji
 
 r'''Hydrostatic balance of ERA5: layer thickness against temperature.
 
@@ -3521,9 +3521,9 @@ Expected: an ImportError on `analyze_era5_geostrophic_balance`.
 #!/bin/env python
 # -*- coding: utf-8 -*-
 #
-# @author: Anonymous, anonymous@example.com
+# @author: Chaopeng Ji, chaopeng.ji@enpc.fr
 #
-#    Copyright (C) 2026  Anonymous
+#    Copyright (C) 2026  Chaopeng Ji
 
 r'''Geostrophic balance of ERA5: the wind against the geostrophic wind.
 
@@ -4099,9 +4099,9 @@ Expected: an ImportError on `plot_era5_balance`.
 #!/bin/env python
 # -*- coding: utf-8 -*-
 #
-# @author: Anonymous, anonymous@example.com
+# @author: Chaopeng Ji, chaopeng.ji@enpc.fr
 #
-#    Copyright (C) 2026  Anonymous
+#    Copyright (C) 2026  Chaopeng Ji
 
 r'''Maps and time series of the ERA5 balance diagnostics.
 
@@ -5001,9 +5001,9 @@ Expected: an ImportError on `validate_era5_balance`.
 #!/bin/env python
 # -*- coding: utf-8 -*-
 #
-# @author: Anonymous, anonymous@example.com
+# @author: Chaopeng Ji, chaopeng.ji@enpc.fr
 #
-#    Copyright (C) 2026  Anonymous
+#    Copyright (C) 2026  Chaopeng Ji
 
 r'''Checks of the ERA5 balance outputs on the data, as a report.
 

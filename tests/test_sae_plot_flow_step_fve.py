@@ -890,3 +890,24 @@ class TestStepFveEdgeCases:
         ]
         assert len(axis.lines) == 3
         plt.close(figure)
+
+
+def test_fixed_trajectory_uses_training_steps_and_own_noise(flow_run, monkeypatch):
+    folder = step_fve.RESULTS_DIR / "fixed"
+    cfm.flow_cache_task(_make_cfg(
+        folder, split="test", splits=["test"], euler_steps=list(range(N_STEPS)),
+        fixed_noise=True, noise_seed=17,
+    ))
+    path = folder / "test.npy"
+    monkeypatch.setattr(step_fve, "ALL_STEPS_CACHE", str(path))
+    step_fve.main()
+    stats = step_fve.load_stats(step_fve.STATS_PATH)
+    assert stats["fixed_noise"] and int(stats["noise_seed"]) == 17
+    assert str(stats["eval_cache"]) == str(path)
+    assert stats["check_errors"].size == 0
+    np.testing.assert_array_equal(stats["trained_steps"], [0, N_STEPS-1])
+    meta = _load_npz(folder / "test_meta.npz")
+    meta["times"] += 1
+    np.savez(folder / "test_meta.npz", **meta)
+    with pytest.raises(ValueError, match="times"):
+        step_fve.main()

@@ -1,0 +1,327 @@
+Cache: /cerea_raid/users/chaopeng.ji/workspace/GenWeaModel/MyModel/data/flow_sae/layer7_flow003_strict/all_steps/test.npy (2020-01-01T00 to 2020-12-31T18)
+SAE: data/sae/layer7_flow003_strict/dict_m32768_k128/sae_best.pt (n_dict=32768)
+Euler steps [1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15, 16, 17, 18, 19, 20, 21, 22, 23, 24, 25]; group figures of steps [1, 25]
+Same period as the deterministic dominant-feature groups
+Climatology: 82 fields for positions [1, 2] of steps [1, 25]
+Euler step 1 (t = 0.00): 1,464 snapshots
+Encoded 8 / 1464 snapshots
+Encoded 408 / 1464 snapshots
+Encoded 808 / 1464 snapshots
+Encoded 1208 / 1464 snapshots
+Wrote /cerea_raid/users/chaopeng.ji/workspace/GenWeaModel/MyModel/data/flow_sae/sae_dominant_feature_groups_layer7_flow003_strict_dict_m32768_k128/dominant_feature_groups_sum_20200101_20201231_step01_groups.csv
+Wrote /cerea_raid/users/chaopeng.ji/workspace/GenWeaModel/MyModel/data/flow_sae/sae_dominant_feature_groups_layer7_flow003_strict_dict_m32768_k128/dominant_feature_groups_sum_20200101_20201231_step01_positions1-2-3.png
+Wrote /cerea_raid/users/chaopeng.ji/workspace/GenWeaModel/MyModel/data/flow_sae/sae_dominant_feature_groups_layer7_flow003_strict_dict_m32768_k128/dominant_feature_groups_sum_20200101_20201231_step01_position4.png
+Wrote /cerea_raid/users/chaopeng.ji/workspace/GenWeaModel/MyModel/data/flow_sae/sae_dominant_feature_groups_layer7_flow003_strict_dict_m32768_k128/dominant_feature_groups_sum_20200101_20201231_step01_position5.png
+Wrote /cerea_raid/users/chaopeng.ji/workspace/GenWeaModel/MyModel/data/flow_sae/sae_dominant_feature_groups_layer7_flow003_strict_dict_m32768_k128/dominant_feature_groups_sum_20200101_20201231_step01_position6.png
+Wrote /cerea_raid/users/chaopeng.ji/workspace/GenWeaModel/MyModel/data/flow_sae/sae_dominant_feature_groups_layer7_flow003_strict_dict_m32768_k128/dominant_feature_groups_sum_20200101_20201231_step01_position7.png
+Wrote /cerea_raid/users/chaopeng.ji/workspace/GenWeaModel/MyModel/data/flow_sae/sae_dominant_feature_groups_layer7_flow003_strict_dict_m32768_k128/dominant_feature_groups_sum_20200101_20201231_step01_position8.png
+Wrote /cerea_raid/users/chaopeng.ji/workspace/GenWeaModel/MyModel/data/flow_sae/sae_dominant_feature_groups_layer7_flow003_strict_dict_m32768_k128/dominant_feature_groups_sum_20200101_20201231_step01_position9.png
+Wrote /cerea_raid/users/chaopeng.ji/workspace/GenWeaModel/MyModel/data/flow_sae/sae_dominant_feature_groups_layer7_flow003_strict_dict_m32768_k128/dominant_feature_groups_sum_20200101_20201231_step01_position10.png
+Position 1: 1 groups
+  feature #15442 1464 times (100.0%), total rank 1, mean next/this 0.612
+Position 2: 1 groups
+  feature #8004  1464 times (100.0%), total rank 2, mean next/this 0.352
+Position 3: 6 groups
+  feature #2923   463 times ( 31.6%), total rank 3, mean next/this 0.932
+  feature #929    351 times ( 24.0%), total rank 4, mean next/this 0.878
+  feature #9433   329 times ( 22.5%), total rank 7, mean next/this 0.800
+  feature #12792  170 times ( 11.6%), total rank 6, mean next/this 0.942
+  feature #28677  104 times (  7.1%), total rank 5, mean next/this 0.967
+Position 4: 6 groups
+  feature #2923   569 times ( 38.9%), total rank 3, mean next/this 0.916
+  feature #28677  343 times ( 23.4%), total rank 5, mean next/this 0.933
+  feature #929    267 times ( 18.2%), total rank 4, mean next/this 0.934
+  feature #12792  189 times ( 12.9%), total rank 6, mean next/this 0.947
+  feature #9433    49 times (  3.3%), total rank 7, mean next/this 0.926
+Position 5: 6 groups
+  feature #28677  492 times ( 33.6%), total rank 5, mean next/this 0.913
+  feature #12792  343 times ( 23.4%), total rank 6, mean next/this 0.934
+  feature #2923   272 times ( 18.6%), total rank 3, mean next/this 0.926
+  feature #929    183 times ( 12.5%), total rank 4, mean next/this 0.940
+  feature #4314   111 times (  7.6%), total rank 8, mean next/this 0.963
+Position 6: 6 groups
+  feature #12792  456 times ( 31.1%), total rank 6, mean next/this 0.894
+  feature #28677  360 times ( 24.6%), total rank 5, mean next/this 0.895
+  feature #929    228 times ( 15.6%), total rank 4, mean next/this 0.925
+  feature #4314   195 times ( 13.3%), total rank 8, mean next/this 0.941
+  feature #2923   123 times (  8.4%), total rank 3, mean next/this 0.903
+Position 7: 7 groups
+  feature #4314   533 times ( 36.4%), total rank 8, mean next/this 0.807
+  feature #12792  303 times ( 20.7%), total rank 6, mean next/this 0.829
+  feature #929    293 times ( 20.0%), total rank 4, mean next/this 0.821
+  feature #28677  164 times ( 11.2%), total rank 5, mean next/this 0.647
+  feature #9433   130 times (  8.9%), total rank 7, mean next/this 0.893
+Position 8: 6 groups
+  feature #4314   481 times ( 32.9%), total rank 8, mean next/this 0.848
+  feature #14819  452 times ( 30.9%), total rank 9, mean next/this 0.867
+  feature #9433   398 times ( 27.2%), total rank 7, mean next/this 0.855
+  feature #929    129 times (  8.8%), total rank 4, mean next/this 0.884
+  feature #12792    3 times (  0.2%), total rank 6, mean next/this 0.810
+Position 9: 6 groups
+  feature #14819 1008 times ( 68.9%), total rank 9, mean next/this 0.684
+  feature #9433   249 times ( 17.0%), total rank 7, mean next/this 0.812
+  feature #31411  113 times (  7.7%), total rank 30, mean next/this 0.910
+  feature #4314    50 times (  3.4%), total rank 8, mean next/this 0.588
+  feature #389     31 times (  2.1%), total rank 120, mean next/this 0.899
+Position 10: 16 groups
+  feature #31411  618 times ( 42.2%), total rank 30, mean next/this 0.787
+  feature #19190  168 times ( 11.5%), total rank 10, mean next/this 0.947
+  feature #389    165 times ( 11.3%), total rank 120, mean next/this 0.892
+  feature #3124    95 times (  6.5%), total rank 12, mean next/this 0.947
+  feature #9433    73 times (  5.0%), total rank 7, mean next/this 0.874
+Euler step 2 (t = 0.04): 1,464 snapshots
+Encoded 8 / 1464 snapshots
+Encoded 408 / 1464 snapshots
+Encoded 808 / 1464 snapshots
+Encoded 1208 / 1464 snapshots
+Wrote /cerea_raid/users/chaopeng.ji/workspace/GenWeaModel/MyModel/data/flow_sae/sae_dominant_feature_groups_layer7_flow003_strict_dict_m32768_k128/dominant_feature_groups_sum_20200101_20201231_step02_groups.csv
+Euler step 3 (t = 0.08): 1,464 snapshots
+Encoded 8 / 1464 snapshots
+Encoded 408 / 1464 snapshots
+Encoded 808 / 1464 snapshots
+Encoded 1208 / 1464 snapshots
+Wrote /cerea_raid/users/chaopeng.ji/workspace/GenWeaModel/MyModel/data/flow_sae/sae_dominant_feature_groups_layer7_flow003_strict_dict_m32768_k128/dominant_feature_groups_sum_20200101_20201231_step03_groups.csv
+Euler step 4 (t = 0.12): 1,464 snapshots
+Encoded 8 / 1464 snapshots
+Encoded 408 / 1464 snapshots
+Encoded 808 / 1464 snapshots
+Encoded 1208 / 1464 snapshots
+Wrote /cerea_raid/users/chaopeng.ji/workspace/GenWeaModel/MyModel/data/flow_sae/sae_dominant_feature_groups_layer7_flow003_strict_dict_m32768_k128/dominant_feature_groups_sum_20200101_20201231_step04_groups.csv
+Euler step 5 (t = 0.16): 1,464 snapshots
+Encoded 8 / 1464 snapshots
+Encoded 408 / 1464 snapshots
+Encoded 808 / 1464 snapshots
+Encoded 1208 / 1464 snapshots
+Wrote /cerea_raid/users/chaopeng.ji/workspace/GenWeaModel/MyModel/data/flow_sae/sae_dominant_feature_groups_layer7_flow003_strict_dict_m32768_k128/dominant_feature_groups_sum_20200101_20201231_step05_groups.csv
+Euler step 6 (t = 0.20): 1,464 snapshots
+Encoded 8 / 1464 snapshots
+Encoded 408 / 1464 snapshots
+Encoded 808 / 1464 snapshots
+Encoded 1208 / 1464 snapshots
+Wrote /cerea_raid/users/chaopeng.ji/workspace/GenWeaModel/MyModel/data/flow_sae/sae_dominant_feature_groups_layer7_flow003_strict_dict_m32768_k128/dominant_feature_groups_sum_20200101_20201231_step06_groups.csv
+Euler step 7 (t = 0.24): 1,464 snapshots
+Encoded 8 / 1464 snapshots
+Encoded 408 / 1464 snapshots
+Encoded 808 / 1464 snapshots
+Encoded 1208 / 1464 snapshots
+Wrote /cerea_raid/users/chaopeng.ji/workspace/GenWeaModel/MyModel/data/flow_sae/sae_dominant_feature_groups_layer7_flow003_strict_dict_m32768_k128/dominant_feature_groups_sum_20200101_20201231_step07_groups.csv
+Euler step 8 (t = 0.28): 1,464 snapshots
+Encoded 8 / 1464 snapshots
+Encoded 408 / 1464 snapshots
+Encoded 808 / 1464 snapshots
+Encoded 1208 / 1464 snapshots
+Wrote /cerea_raid/users/chaopeng.ji/workspace/GenWeaModel/MyModel/data/flow_sae/sae_dominant_feature_groups_layer7_flow003_strict_dict_m32768_k128/dominant_feature_groups_sum_20200101_20201231_step08_groups.csv
+Euler step 9 (t = 0.32): 1,464 snapshots
+Encoded 8 / 1464 snapshots
+Encoded 408 / 1464 snapshots
+Encoded 808 / 1464 snapshots
+Encoded 1208 / 1464 snapshots
+Wrote /cerea_raid/users/chaopeng.ji/workspace/GenWeaModel/MyModel/data/flow_sae/sae_dominant_feature_groups_layer7_flow003_strict_dict_m32768_k128/dominant_feature_groups_sum_20200101_20201231_step09_groups.csv
+Euler step 10 (t = 0.36): 1,464 snapshots
+Encoded 8 / 1464 snapshots
+Encoded 408 / 1464 snapshots
+Encoded 808 / 1464 snapshots
+Encoded 1208 / 1464 snapshots
+Wrote /cerea_raid/users/chaopeng.ji/workspace/GenWeaModel/MyModel/data/flow_sae/sae_dominant_feature_groups_layer7_flow003_strict_dict_m32768_k128/dominant_feature_groups_sum_20200101_20201231_step10_groups.csv
+Euler step 11 (t = 0.40): 1,464 snapshots
+Encoded 8 / 1464 snapshots
+Encoded 408 / 1464 snapshots
+Encoded 808 / 1464 snapshots
+Encoded 1208 / 1464 snapshots
+Wrote /cerea_raid/users/chaopeng.ji/workspace/GenWeaModel/MyModel/data/flow_sae/sae_dominant_feature_groups_layer7_flow003_strict_dict_m32768_k128/dominant_feature_groups_sum_20200101_20201231_step11_groups.csv
+Euler step 12 (t = 0.44): 1,464 snapshots
+Encoded 8 / 1464 snapshots
+Encoded 408 / 1464 snapshots
+Encoded 808 / 1464 snapshots
+Encoded 1208 / 1464 snapshots
+Wrote /cerea_raid/users/chaopeng.ji/workspace/GenWeaModel/MyModel/data/flow_sae/sae_dominant_feature_groups_layer7_flow003_strict_dict_m32768_k128/dominant_feature_groups_sum_20200101_20201231_step12_groups.csv
+Euler step 13 (t = 0.48): 1,464 snapshots
+Encoded 8 / 1464 snapshots
+Encoded 408 / 1464 snapshots
+Encoded 808 / 1464 snapshots
+Encoded 1208 / 1464 snapshots
+Wrote /cerea_raid/users/chaopeng.ji/workspace/GenWeaModel/MyModel/data/flow_sae/sae_dominant_feature_groups_layer7_flow003_strict_dict_m32768_k128/dominant_feature_groups_sum_20200101_20201231_step13_groups.csv
+Euler step 14 (t = 0.52): 1,464 snapshots
+Encoded 8 / 1464 snapshots
+Encoded 408 / 1464 snapshots
+Encoded 808 / 1464 snapshots
+Encoded 1208 / 1464 snapshots
+Wrote /cerea_raid/users/chaopeng.ji/workspace/GenWeaModel/MyModel/data/flow_sae/sae_dominant_feature_groups_layer7_flow003_strict_dict_m32768_k128/dominant_feature_groups_sum_20200101_20201231_step14_groups.csv
+Euler step 15 (t = 0.56): 1,464 snapshots
+Encoded 8 / 1464 snapshots
+Encoded 408 / 1464 snapshots
+Encoded 808 / 1464 snapshots
+Encoded 1208 / 1464 snapshots
+Wrote /cerea_raid/users/chaopeng.ji/workspace/GenWeaModel/MyModel/data/flow_sae/sae_dominant_feature_groups_layer7_flow003_strict_dict_m32768_k128/dominant_feature_groups_sum_20200101_20201231_step15_groups.csv
+Euler step 16 (t = 0.60): 1,464 snapshots
+Encoded 8 / 1464 snapshots
+Encoded 408 / 1464 snapshots
+Encoded 808 / 1464 snapshots
+Encoded 1208 / 1464 snapshots
+Wrote /cerea_raid/users/chaopeng.ji/workspace/GenWeaModel/MyModel/data/flow_sae/sae_dominant_feature_groups_layer7_flow003_strict_dict_m32768_k128/dominant_feature_groups_sum_20200101_20201231_step16_groups.csv
+Euler step 17 (t = 0.64): 1,464 snapshots
+Encoded 8 / 1464 snapshots
+Encoded 408 / 1464 snapshots
+Encoded 808 / 1464 snapshots
+Encoded 1208 / 1464 snapshots
+Wrote /cerea_raid/users/chaopeng.ji/workspace/GenWeaModel/MyModel/data/flow_sae/sae_dominant_feature_groups_layer7_flow003_strict_dict_m32768_k128/dominant_feature_groups_sum_20200101_20201231_step17_groups.csv
+Euler step 18 (t = 0.68): 1,464 snapshots
+Encoded 8 / 1464 snapshots
+Encoded 408 / 1464 snapshots
+Encoded 808 / 1464 snapshots
+Encoded 1208 / 1464 snapshots
+Wrote /cerea_raid/users/chaopeng.ji/workspace/GenWeaModel/MyModel/data/flow_sae/sae_dominant_feature_groups_layer7_flow003_strict_dict_m32768_k128/dominant_feature_groups_sum_20200101_20201231_step18_groups.csv
+Euler step 19 (t = 0.72): 1,464 snapshots
+Encoded 8 / 1464 snapshots
+Encoded 408 / 1464 snapshots
+Encoded 808 / 1464 snapshots
+Encoded 1208 / 1464 snapshots
+Wrote /cerea_raid/users/chaopeng.ji/workspace/GenWeaModel/MyModel/data/flow_sae/sae_dominant_feature_groups_layer7_flow003_strict_dict_m32768_k128/dominant_feature_groups_sum_20200101_20201231_step19_groups.csv
+Euler step 20 (t = 0.76): 1,464 snapshots
+Encoded 8 / 1464 snapshots
+Encoded 408 / 1464 snapshots
+Encoded 808 / 1464 snapshots
+Encoded 1208 / 1464 snapshots
+Wrote /cerea_raid/users/chaopeng.ji/workspace/GenWeaModel/MyModel/data/flow_sae/sae_dominant_feature_groups_layer7_flow003_strict_dict_m32768_k128/dominant_feature_groups_sum_20200101_20201231_step20_groups.csv
+Euler step 21 (t = 0.80): 1,464 snapshots
+Encoded 8 / 1464 snapshots
+Encoded 408 / 1464 snapshots
+Encoded 808 / 1464 snapshots
+Encoded 1208 / 1464 snapshots
+Wrote /cerea_raid/users/chaopeng.ji/workspace/GenWeaModel/MyModel/data/flow_sae/sae_dominant_feature_groups_layer7_flow003_strict_dict_m32768_k128/dominant_feature_groups_sum_20200101_20201231_step21_groups.csv
+Euler step 22 (t = 0.84): 1,464 snapshots
+Encoded 8 / 1464 snapshots
+Encoded 408 / 1464 snapshots
+Encoded 808 / 1464 snapshots
+Encoded 1208 / 1464 snapshots
+Wrote /cerea_raid/users/chaopeng.ji/workspace/GenWeaModel/MyModel/data/flow_sae/sae_dominant_feature_groups_layer7_flow003_strict_dict_m32768_k128/dominant_feature_groups_sum_20200101_20201231_step22_groups.csv
+Euler step 23 (t = 0.88): 1,464 snapshots
+Encoded 8 / 1464 snapshots
+Encoded 408 / 1464 snapshots
+Encoded 808 / 1464 snapshots
+Encoded 1208 / 1464 snapshots
+Wrote /cerea_raid/users/chaopeng.ji/workspace/GenWeaModel/MyModel/data/flow_sae/sae_dominant_feature_groups_layer7_flow003_strict_dict_m32768_k128/dominant_feature_groups_sum_20200101_20201231_step23_groups.csv
+Euler step 24 (t = 0.92): 1,464 snapshots
+Encoded 8 / 1464 snapshots
+Encoded 408 / 1464 snapshots
+Encoded 808 / 1464 snapshots
+Encoded 1208 / 1464 snapshots
+Wrote /cerea_raid/users/chaopeng.ji/workspace/GenWeaModel/MyModel/data/flow_sae/sae_dominant_feature_groups_layer7_flow003_strict_dict_m32768_k128/dominant_feature_groups_sum_20200101_20201231_step24_groups.csv
+Euler step 25 (t = 0.96): 1,464 snapshots
+Encoded 8 / 1464 snapshots
+Encoded 408 / 1464 snapshots
+Encoded 808 / 1464 snapshots
+Encoded 1208 / 1464 snapshots
+Wrote /cerea_raid/users/chaopeng.ji/workspace/GenWeaModel/MyModel/data/flow_sae/sae_dominant_feature_groups_layer7_flow003_strict_dict_m32768_k128/dominant_feature_groups_sum_20200101_20201231_step25_groups.csv
+Wrote /cerea_raid/users/chaopeng.ji/workspace/GenWeaModel/MyModel/data/flow_sae/sae_dominant_feature_groups_layer7_flow003_strict_dict_m32768_k128/dominant_feature_groups_sum_20200101_20201231_step25_positions1-2-3.png
+Wrote /cerea_raid/users/chaopeng.ji/workspace/GenWeaModel/MyModel/data/flow_sae/sae_dominant_feature_groups_layer7_flow003_strict_dict_m32768_k128/dominant_feature_groups_sum_20200101_20201231_step25_position4.png
+Wrote /cerea_raid/users/chaopeng.ji/workspace/GenWeaModel/MyModel/data/flow_sae/sae_dominant_feature_groups_layer7_flow003_strict_dict_m32768_k128/dominant_feature_groups_sum_20200101_20201231_step25_position5.png
+Wrote /cerea_raid/users/chaopeng.ji/workspace/GenWeaModel/MyModel/data/flow_sae/sae_dominant_feature_groups_layer7_flow003_strict_dict_m32768_k128/dominant_feature_groups_sum_20200101_20201231_step25_position6.png
+Wrote /cerea_raid/users/chaopeng.ji/workspace/GenWeaModel/MyModel/data/flow_sae/sae_dominant_feature_groups_layer7_flow003_strict_dict_m32768_k128/dominant_feature_groups_sum_20200101_20201231_step25_position7.png
+Wrote /cerea_raid/users/chaopeng.ji/workspace/GenWeaModel/MyModel/data/flow_sae/sae_dominant_feature_groups_layer7_flow003_strict_dict_m32768_k128/dominant_feature_groups_sum_20200101_20201231_step25_position8.png
+Wrote /cerea_raid/users/chaopeng.ji/workspace/GenWeaModel/MyModel/data/flow_sae/sae_dominant_feature_groups_layer7_flow003_strict_dict_m32768_k128/dominant_feature_groups_sum_20200101_20201231_step25_position9.png
+Wrote /cerea_raid/users/chaopeng.ji/workspace/GenWeaModel/MyModel/data/flow_sae/sae_dominant_feature_groups_layer7_flow003_strict_dict_m32768_k128/dominant_feature_groups_sum_20200101_20201231_step25_position10.png
+Position 1: 1 groups
+  feature #15442 1464 times (100.0%), total rank 1, mean next/this 0.534
+Position 2: 1 groups
+  feature #8004  1464 times (100.0%), total rank 2, mean next/this 0.425
+Position 3: 6 groups
+  feature #28677  946 times ( 64.6%), total rank 3, mean next/this 0.909
+  feature #9433   386 times ( 26.4%), total rank 5, mean next/this 0.829
+  feature #929     95 times (  6.5%), total rank 7, mean next/this 0.940
+  feature #27908   31 times (  2.1%), total rank 4, mean next/this 0.970
+  feature #2923     5 times (  0.3%), total rank 6, mean next/this 0.964
+Position 4: 6 groups
+  feature #27908  539 times ( 36.8%), total rank 4, mean next/this 0.897
+  feature #28677  483 times ( 33.0%), total rank 3, mean next/this 0.887
+  feature #929    168 times ( 11.5%), total rank 7, mean next/this 0.940
+  feature #2923   121 times (  8.3%), total rank 6, mean next/this 0.956
+  feature #9433   100 times (  6.8%), total rank 5, mean next/this 0.930
+Position 5: 7 groups
+  feature #27908  480 times ( 32.8%), total rank 4, mean next/this 0.906
+  feature #2923   402 times ( 27.5%), total rank 6, mean next/this 0.943
+  feature #929    194 times ( 13.3%), total rank 7, mean next/this 0.937
+  feature #9433   167 times ( 11.4%), total rank 5, mean next/this 0.919
+  feature #12792  142 times (  9.7%), total rank 8, mean next/this 0.953
+Position 6: 6 groups
+  feature #2923   564 times ( 38.5%), total rank 6, mean next/this 0.891
+  feature #27908  283 times ( 19.3%), total rank 4, mean next/this 0.883
+  feature #929    186 times ( 12.7%), total rank 7, mean next/this 0.945
+  feature #12792  184 times ( 12.6%), total rank 8, mean next/this 0.950
+  feature #9433   131 times (  8.9%), total rank 5, mean next/this 0.939
+Position 7: 6 groups
+  feature #12792  509 times ( 34.8%), total rank 8, mean next/this 0.887
+  feature #929    260 times ( 17.8%), total rank 7, mean next/this 0.909
+  feature #7716   253 times ( 17.3%), total rank 9, mean next/this 0.911
+  feature #2923   221 times ( 15.1%), total rank 6, mean next/this 0.899
+  feature #27908  111 times (  7.6%), total rank 4, mean next/this 0.865
+Position 8: 9 groups
+  feature #12792  461 times ( 31.5%), total rank 8, mean next/this 0.840
+  feature #7716   296 times ( 20.2%), total rank 9, mean next/this 0.879
+  feature #929    285 times ( 19.5%), total rank 7, mean next/this 0.865
+  feature #9433   273 times ( 18.6%), total rank 5, mean next/this 0.835
+  feature #2923   120 times (  8.2%), total rank 6, mean next/this 0.829
+Position 9: 10 groups
+  feature #7716   674 times ( 46.0%), total rank 9, mean next/this 0.812
+  feature #9433   212 times ( 14.5%), total rank 5, mean next/this 0.847
+  feature #929    166 times ( 11.3%), total rank 7, mean next/this 0.872
+  feature #5685   162 times ( 11.1%), total rank 10, mean next/this 0.928
+  feature #12792  105 times (  7.2%), total rank 8, mean next/this 0.799
+Position 10: 11 groups
+  feature #5685   861 times ( 58.8%), total rank 10, mean next/this 0.890
+  feature #4314   120 times (  8.2%), total rank 12, mean next/this 0.934
+  feature #19558  111 times (  7.6%), total rank 11, mean next/this 0.955
+  feature #10175  108 times (  7.4%), total rank 14, mean next/this 0.925
+  feature #929     99 times (  6.8%), total rank 7, mean next/this 0.882
+Wrote /cerea_raid/users/chaopeng.ji/workspace/GenWeaModel/MyModel/data/flow_sae/sae_dominant_feature_groups_layer7_flow003_strict_dict_m32768_k128/climatology_correlation_sum_20200101_20201231_steps01-25.csv
+Wrote /cerea_raid/users/chaopeng.ji/workspace/GenWeaModel/MyModel/data/flow_sae/sae_dominant_feature_groups_layer7_flow003_strict_dict_m32768_k128/climatology_correlation_sum_20200101_20201231_steps01-25.png
+Step 1, #15442 (1st): 100.0% of the times, zonal anomalies carry 0.9% of the mean activation variance
+Step 1, #15442 (1st): strongest |r| with Z400 (r = -0.985, area-weighted -0.987)
+Step 1, #8004 (2nd): 100.0% of the times, zonal anomalies carry 3.8% of the mean activation variance
+Step 1, #8004 (2nd): strongest |r| with Q200 (r = 0.964, area-weighted 0.964)
+Step 25, #15442 (1st): 100.0% of the times, zonal anomalies carry 0.9% of the mean activation variance
+Step 25, #15442 (1st): strongest |r| with Z400 (r = -0.983, area-weighted -0.986)
+Step 25, #8004 (2nd): 100.0% of the times, zonal anomalies carry 3.0% of the mean activation variance
+Step 25, #8004 (2nd): strongest |r| with Q150 (r = 0.960, area-weighted 0.959)
+Wrote /cerea_raid/users/chaopeng.ji/workspace/GenWeaModel/MyModel/data/flow_sae/sae_dominant_feature_groups_layer7_flow003_strict_dict_m32768_k128/dominant_feature_groups_sum_20200101_20201231_steps01to25_comparison.csv
+  steps 1 and 25, same feature at position 1: 100.0%, 2: 100.0%, 3: 33.9%
+  steps 2 and 25, same feature at position 1: 100.0%, 2: 100.0%, 3: 35.2%
+  steps 3 and 25, same feature at position 1: 100.0%, 2: 100.0%, 3: 35.7%
+  steps 4 and 25, same feature at position 1: 100.0%, 2: 100.0%, 3: 35.9%
+  steps 5 and 25, same feature at position 1: 100.0%, 2: 100.0%, 3: 35.3%
+  steps 6 and 25, same feature at position 1: 100.0%, 2: 100.0%, 3: 34.8%
+  steps 7 and 25, same feature at position 1: 100.0%, 2: 100.0%, 3: 33.6%
+  steps 8 and 25, same feature at position 1: 100.0%, 2: 100.0%, 3: 33.2%
+  steps 9 and 25, same feature at position 1: 100.0%, 2: 100.0%, 3: 32.6%
+  steps 10 and 25, same feature at position 1: 100.0%, 2: 100.0%, 3: 32.2%
+  steps 11 and 25, same feature at position 1: 100.0%, 2: 100.0%, 3: 31.6%
+  steps 12 and 25, same feature at position 1: 100.0%, 2: 100.0%, 3: 30.7%
+  steps 13 and 25, same feature at position 1: 100.0%, 2: 100.0%, 3: 30.3%
+  steps 14 and 25, same feature at position 1: 100.0%, 2: 100.0%, 3: 30.1%
+  steps 15 and 25, same feature at position 1: 100.0%, 2: 100.0%, 3: 30.1%
+  steps 16 and 25, same feature at position 1: 100.0%, 2: 100.0%, 3: 30.2%
+  steps 17 and 25, same feature at position 1: 100.0%, 2: 100.0%, 3: 31.3%
+  steps 18 and 25, same feature at position 1: 100.0%, 2: 100.0%, 3: 32.4%
+  steps 19 and 25, same feature at position 1: 100.0%, 2: 100.0%, 3: 34.0%
+  steps 20 and 25, same feature at position 1: 100.0%, 2: 100.0%, 3: 36.5%
+  steps 21 and 25, same feature at position 1: 100.0%, 2: 100.0%, 3: 41.1%
+  steps 22 and 25, same feature at position 1: 100.0%, 2: 100.0%, 3: 46.9%
+  steps 23 and 25, same feature at position 1: 100.0%, 2: 100.0%, 3: 57.9%
+  steps 24 and 25, same feature at position 1: 100.0%, 2: 100.0%, 3: 74.7%
+Common ranks in /cerea_raid/users/chaopeng.ji/workspace/GenWeaModel/MyModel/data/flow_sae/sae_dominant_feature_groups_layer7_flow003_strict_dict_m32768_k128/dominant_feature_groups_sum_20200101_20201231_steps01to25_common
+          n_times  n_steps  n_pairs  distinct_features  consistent_times  changed_times  consistent_fraction  strict strict_feature
+position                                                                                                                           
+1            1464       25    36600                  1              1464              0             1.000000    True          15442
+2            1464       25    36600                  1              1464              0             1.000000    True           8004
+3            1464       25    36600                  7               401           1063             0.273907   False           <NA>
+4            1464       25    36600                  7                17           1447             0.011612   False           <NA>
+5            1464       25    36600                  8                 7           1457             0.004781   False           <NA>
+6            1464       25    36600                  8                 8           1456             0.005464   False           <NA>
+7            1464       25    36600                 11                10           1454             0.006831   False           <NA>
+8            1464       25    36600                 13                 8           1456             0.005464   False           <NA>
+9            1464       25    36600                 15                 0           1464             0.000000   False           <NA>
+10           1464       25    36600                 32                 0           1464             0.000000   False           <NA>
+Wrote /cerea_raid/users/chaopeng.ji/workspace/GenWeaModel/MyModel/data/flow_sae/sae_dominant_feature_groups_layer7_flow003_strict_dict_m32768_k128/dominant_feature_groups_sum_20200101_20201231_steps01to25_stable_features.csv and .png
+347 features are active at every time of every step; 2 keep the same rank at every step
+  #15442 (rank 1)
+  #8004 (rank 2)

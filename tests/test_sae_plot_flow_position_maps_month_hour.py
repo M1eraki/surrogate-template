@@ -20,7 +20,7 @@ import pandas as pd
 import pytest
 
 # Internal modules
-from evaluation.sae import group_flow_times_by_dominant_feature as gft
+from MyModel.flow_sae import group_flow_times_by_dominant_feature as gft
 from MyModel.flow_sae import plot_flow_sae_position_maps_month_hour as pmh
 from evaluation.sae import plot_sae_peak_feature_weather as peak_weather
 from evaluation.sae import plot_sae_position_feature_composites as composites

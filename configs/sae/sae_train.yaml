@@ -56,11 +56,12 @@ weight_decay: 0.0
 grad_clip: 1.0      # max global grad norm; null disables clipping
 
 # --- Learning-rate schedule --------------------------------------
-# Linear warmup from lr/warmup_steps to lr, then cosine decay from lr
+# Linear warmup from start_lr to lr, then cosine decay from lr
 # to min_lr, reached at the last step. min_lr is absolute, so the
 # sweep's per-size lr overrides all decay to the same floor.
 total_steps: 50000  # ~13 passes over a 3e7-vector cache at bs 8192
 warmup_steps: 5000
+start_lr: null  # null preserves lr / warmup_steps for the first update
 min_lr: 1.0e-6
 
 # --- Dead-latent bookkeeping -------------------------------------
