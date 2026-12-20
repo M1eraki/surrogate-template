@@ -16,9 +16,8 @@ Layout for the 1.5 degree grid without its south-pole row
    ``2d``.
 4. Stages 2 and 3 attend globally over all 1800 tokens. Each
    stage can share one gate projection among its own blocks.
-5. ``UpSample`` back to 120 x 60, width ``d``; the encoder output is
-   concatenated and projected back to ``d``.
-6. Decoder: Swin window blocks at 120 x 60.
+5. Concatenate the upsampled and encoder tokens at 120 x 60.
+6. Decode at width ``2d`` or use the legacy projection to ``d``.
 7. ``ConvPixelShuffleHead``: 2x upsampling to the 240 x 120 grid.
 
 Both resolutions use spherical rotary embeddings evaluated at the
@@ -165,6 +164,9 @@ class TransformerSwinUNet(torch.nn.Module):
         Supply both to split the global bottleneck into two stages.
     share_stage_gates : bool, optional, default = False
         Project the embedding once per low-resolution stage.
+    use_skip_fusion : bool, optional, default = True
+        Keep the linear skip projection for older saved configs.
+        Set False to pass both branches directly to the decoder.
 
     Attributes
     ----------
@@ -219,6 +221,7 @@ class TransformerSwinUNet(torch.nn.Module):
             stage3_depth: Optional[int] = None,
             stage4_depth: Optional[int] = None,
             share_stage_gates: bool = False,
+            use_skip_fusion: bool = True,
     ) -> None:
         super().__init__()
         if stage1_depth is not None:
@@ -315,14 +318,18 @@ class TransformerSwinUNet(torch.nn.Module):
             input_resolution=(1, *self.low_token_shape),
             output_resolution=(1, *self.token_shape),
         )
-        self.skip_fusion = torch.nn.Linear(
-            2 * self.hires_features, self.hires_features, bias=False,
+        concat_width = 2 * self.hires_features
+        decoder_width = self.hires_features if use_skip_fusion else concat_width
+        self.skip_fusion = (
+            torch.nn.Linear(concat_width, decoder_width, bias=False)
+            if use_skip_fusion else None
         )
         self.decoder_blocks = self._make_swin_stage(
-            decoder_depth, shift_size, swin_kwargs,
+            decoder_depth, shift_size,
+            {**swin_kwargs, "n_features": decoder_width},
         )
         self.head = ConvPixelShuffleHead(
-            n_features=self.hires_features,
+            n_features=decoder_width,
             n_output=self.n_output,
             n_embedding=self.n_embedding,
             hidden_channels=head_hidden_channels,
@@ -523,7 +530,9 @@ class TransformerSwinUNet(torch.nn.Module):
             tokens = self.stage2(tokens, embedding, recompute)
             tokens = self.stage3(tokens, embedding, recompute)
         tokens = self.upsample(tokens)
-        tokens = self.skip_fusion(torch.cat((tokens, skip), dim=-1))
+        tokens = torch.cat((tokens, skip), dim=-1)
+        if self.skip_fusion is not None:
+            tokens = self.skip_fusion(tokens)
         tokens = _apply_blocks(
             self.decoder_blocks, tokens, embedding, recompute,
         )

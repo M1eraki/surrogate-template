@@ -71,6 +71,39 @@ def _make_input(
 class TestTransformerSwinUNetFunctional:
     r'''End-to-end tests for the Swin U-Net.'''
 
+    def test_skip_reaches_decoder_without_projection(self) -> None:
+        net = _build_net(
+            bottleneck_depth=None, stage2_depth=1, stage3_depth=1,
+            share_stage_gates=True, use_skip_fusion=False,
+            use_checkpoint=True,
+        )
+        branches = []
+        net.encoder_blocks[-1].register_forward_hook(
+            lambda _, args, out: branches.append(out),
+        )
+        net.upsample.register_forward_hook(
+            lambda _, args, out: branches.append(out),
+        )
+        decoder_inputs = []
+        net.decoder_blocks[0].register_forward_pre_hook(
+            lambda _, args: decoder_inputs.append(args[0]),
+        )
+        out = net(_make_input())
+        skip, upsampled = branches
+        torch.testing.assert_close(
+            decoder_inputs[0], torch.cat((upsampled, skip), dim=-1),
+        )
+        decoder_inputs[0].retain_grad()
+        out.square().mean().backward()
+        for grad in decoder_inputs[0].grad.chunk(2, dim=-1):
+            assert torch.isfinite(grad).all() and grad.abs().sum() > 0
+
+    def test_legacy_config_keeps_skip_projection(self) -> None:
+        net = _build_net()
+        assert net.state_dict()["skip_fusion.weight"].shape == (16, 32)
+        assert net.decoder_blocks[0].attn.n_features == 16
+        assert net.head.n_features == 16
+
     @pytest.mark.parametrize("use_time", [False, True])
     def test_stage_gate_matches_tied_block_projections(
             self, use_time: bool,

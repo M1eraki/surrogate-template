@@ -106,6 +106,10 @@ class TestSwinUNet1p5ConfigsFunctional:
 
         assert isinstance(net, SameArchSwinUNet)
         assert out.shape == (1, _N_CHANNELS, 16, 8)
+        assert net.model.skip_fusion is None
+        assert "model.skip_fusion.weight" not in net.state_dict()
+        assert net.model.head.n_features == 32
+        assert all(b.attn.n_features == 32 for b in net.model.decoder_blocks)
         assert len(net.model.stage2.blocks) == len(net.model.stage3.blocks) == 6
         assert net.model.stage2.gate_layer is not net.model.stage3.gate_layer
         assert all(
@@ -126,7 +130,7 @@ class TestSwinUNet1p5ConfigsFunctional:
         # A saved three-depth config must still select the old key layout.
         old = OmegaConf.to_container(train_cfg, resolve=False)
         for key in ("stage1_depth", "stage2_depth", "stage3_depth",
-                    "stage4_depth", "share_stage_gates"):
+                    "stage4_depth", "share_stage_gates", "use_skip_fusion"):
             del old["network"][key]
         old["network"].update(
             encoder_depth=2, bottleneck_depth=12, decoder_depth=2,
@@ -137,6 +141,7 @@ class TestSwinUNet1p5ConfigsFunctional:
         resolved = resolve_forecast_config(forecast)
         assert resolved.inference_module.network.bottleneck_depth == 12
         assert "stage2_depth" not in resolved.inference_module.network
+        assert "use_skip_fusion" not in resolved.inference_module.network
         assert resolved.inference_module._target_ == (
             "MyModel.modules.SameArchForecastModule"
         )
@@ -188,6 +193,7 @@ class TestSwinUNet1p5ConfigsUnittest:
         assert network.stage1_depth == network.stage4_depth == 2
         assert network.stage2_depth == network.stage3_depth == 6
         assert network.share_stage_gates is True
+        assert network.use_skip_fusion is False
         assert list(network.window_size) == [12, 12]
 
     def test_pole_settings_follow_network(

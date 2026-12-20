@@ -22,6 +22,8 @@ stage3_depth: 6
 stage4_depth: 2
 # Each low-resolution stage shares one gate across its own blocks.
 share_stage_gates: true
+# Stage 4 and the output head consume both 512-channel branches.
+use_skip_fusion: false
 window_size: [12, 12]   # (lon, lat) in tokens, about 36 x 36 degrees
 shift_size: [6, 6]
 mult: 2
