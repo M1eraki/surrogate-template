@@ -20,6 +20,7 @@ from typing import Optional, Sequence
 import torch
 import torch.nn.functional as F  # noqa: N812
 from torch import nn
+from torch.utils.checkpoint import checkpoint
 
 from .geoarches_spherical_rope import SphericalRopeLayer
 
@@ -841,35 +842,9 @@ class EarthSpecificBlock(nn.Module):
                 sum_axial_out=True,
             )
 
-    def forward(
-            self,
-            x: torch.Tensor,
-            c: Optional[torch.Tensor] = None,
-            dt: float | torch.Tensor = 1.0,
-    ) -> torch.Tensor:
+    def _horizontal_attention(self, x: torch.Tensor) -> torch.Tensor:
         pl_size, lat_size, lon_size = self.input_resolution
         batch_size, sequence_length, channels = x.shape
-        if sequence_length != pl_size * lat_size * lon_size:
-            raise ValueError(
-                "Input feature has wrong size: expected "
-                f"{pl_size * lat_size * lon_size}, got "
-                f"{sequence_length}."
-            )
-
-        shortcut = x
-        x = self.norm1(x)
-        if c is not None:
-            (
-                shift_msa,
-                scale_msa,
-                gate_msa,
-                shift_mlp,
-                scale_mlp,
-                gate_mlp,
-            ) = c.chunk(6, dim=1)
-            x = x * (1 + scale_msa[:, None, :]) + shift_msa[:, None, :]
-        else:
-            gate_msa = gate_mlp = shift_mlp = scale_mlp = None
 
         x = x.view(batch_size, pl_size, lat_size, lon_size, channels)
         x = self.pad(
@@ -930,7 +905,39 @@ class EarthSpecificBlock(nn.Module):
             x.permute(0, 4, 1, 2, 3),
             self.input_resolution,
         ).permute(0, 2, 3, 4, 1)
-        x = x.reshape(batch_size, sequence_length, channels)
+        return x.reshape(batch_size, sequence_length, channels)
+
+    def forward(
+            self,
+            x: torch.Tensor,
+            c: Optional[torch.Tensor] = None,
+            dt: float | torch.Tensor = 1.0,
+    ) -> torch.Tensor:
+        pl_size, lat_size, lon_size = self.input_resolution
+        batch_size, sequence_length, channels = x.shape
+        if sequence_length != pl_size * lat_size * lon_size:
+            raise ValueError(
+                "Input feature has wrong size: expected "
+                f"{pl_size * lat_size * lon_size}, got "
+                f"{sequence_length}."
+            )
+
+        shortcut = x
+        x = self.norm1(x)
+        if c is not None:
+            (
+                shift_msa,
+                scale_msa,
+                gate_msa,
+                shift_mlp,
+                scale_mlp,
+                gate_mlp,
+            ) = c.chunk(6, dim=1)
+            x = x * (1 + scale_msa[:, None, :]) + shift_msa[:, None, :]
+        else:
+            gate_msa = gate_mlp = shift_mlp = scale_mlp = None
+
+        x = self._horizontal_attention(x)
 
         if hasattr(self, "axis_attn"):
             x2 = x.reshape(
@@ -978,6 +985,8 @@ class EarthSpecificBlock(nn.Module):
 class BasicLayer(nn.Module):
     r'''A basic 3D transformer stage.'''
 
+    block_cls = EarthSpecificBlock
+
     def __init__(
             self,
             dim: int,
@@ -995,11 +1004,13 @@ class BasicLayer(nn.Module):
             act_layer=nn.GELU,
             norm_layer=nn.LayerNorm,
             mlp_layer=Mlp,
+            checkpoint_blocks: bool = False,
             **kwargs,
     ) -> None:
         super().__init__()
+        self.checkpoint_blocks = checkpoint_blocks
         self.blocks = nn.ModuleList([
-            EarthSpecificBlock(
+            self.block_cls(
                 dim=dim,
                 input_resolution=input_resolution,
                 num_heads=num_heads,
@@ -1031,7 +1042,12 @@ class BasicLayer(nn.Module):
             **kwargs,
     ) -> torch.Tensor:
         for block in self.blocks:
-            x = block(x, *args, **kwargs)
+            if self.checkpoint_blocks and self.training:
+                x = checkpoint(
+                    block, x, *args, use_reentrant=False, **kwargs,
+                )
+            else:
+                x = block(x, *args, **kwargs)
         return x
 
 

@@ -174,7 +174,7 @@ class StageSelfAttentionLayer(nn.Module):
 
 
 class StageTransformerBlock(nn.Module):
-    r'''Conditioned transformer block used in each U-Net stage.'''
+    r'''Use a local gate or accept the stage's precomputed gate vector.'''
 
     def __init__(
             self,
@@ -184,9 +184,12 @@ class StageTransformerBlock(nn.Module):
             mesh_features: torch.Tensor,
             mult: int = 2,
             rope_alpha: float = 1.0,
+            external_gate: bool = False,
     ) -> None:
         super().__init__()
-        self.gate_layer = nn.Linear(n_embedding, n_features * 2, bias=True)
+        self.gate_layer = (
+            None if external_gate else nn.Linear(n_embedding, n_features * 2)
+        )
         self.attn_norm = MixedPrecisionRMSNorm(n_features)
         self.attn = StageSelfAttentionLayer(
             n_features=n_features,
@@ -204,7 +207,9 @@ class StageTransformerBlock(nn.Module):
             in_tensor: torch.Tensor,
             embedding: torch.Tensor,
     ) -> torch.Tensor:
-        gate_tensor = self.gate_layer(embedding).unsqueeze(1)
+        if self.gate_layer is not None:
+            embedding = self.gate_layer(embedding)
+        gate_tensor = embedding.unsqueeze(1)
         gate_attn, gate_ffn = gate_tensor.chunk(2, dim=-1)
         attn_input = self.attn_norm(in_tensor) * gate_attn
         out_tensor = in_tensor + self.gamma_attn * self.attn(attn_input)
@@ -268,6 +273,7 @@ def _make_stage(
         mesh_features: torch.Tensor,
         mult: int,
         rope_alpha: float,
+        external_gate: bool = False,
 ) -> nn.ModuleList:
     return nn.ModuleList(
         [
@@ -278,6 +284,7 @@ def _make_stage(
                 mesh_features=mesh_features,
                 mult=mult,
                 rope_alpha=rope_alpha,
+                external_gate=external_gate,
             )
             for _ in range(int(depth))
         ]

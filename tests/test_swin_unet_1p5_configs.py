@@ -16,9 +16,10 @@ import torch
 from hydra import compose, initialize_config_dir
 from hydra.core.global_hydra import GlobalHydra
 from hydra.utils import instantiate
-from omegaconf import DictConfig
+from omegaconf import DictConfig, OmegaConf
 
 # Internal modules
+from MyModel.forecast_config import resolve_forecast_config
 from MyModel.modules.pole_cropped_processing import (
     PoleCroppedSelectionNormalization,
     PoleExtrapolatedResidualPrediction,
@@ -94,7 +95,6 @@ class TestSwinUNet1p5ConfigsFunctional:
             raw_grid_shape=[16, 9],
             hires_features=16,
             n_heads=2,
-            bottleneck_depth=1,
             window_size=[4, 2],
             shift_size=[2, 1],
             hires_rope_max_l=2,
@@ -106,6 +106,41 @@ class TestSwinUNet1p5ConfigsFunctional:
 
         assert isinstance(net, SameArchSwinUNet)
         assert out.shape == (1, _N_CHANNELS, 16, 8)
+        assert len(net.model.stage2.blocks) == len(net.model.stage3.blocks) == 6
+        assert net.model.stage2.gate_layer is not net.model.stage3.gate_layer
+        assert all(
+            block.gate_layer is None
+            for stage in (net.model.stage2, net.model.stage3)
+            for block in stage.blocks
+        )
+
+    def test_forecast_uses_matching_training_layout(
+            self, train_cfg: DictConfig, tmp_path: pathlib.Path,
+    ) -> None:
+        forecast = compose("forecast", [
+            "experiments=same_arch_swin_unet_1p5_forecast",
+            f"data.stats_path={train_cfg.data.stats_path}",
+        ])
+        assert forecast.network == train_cfg.network
+        assert forecast.ckpt_path == f"data/models/{train_cfg.exp_name}/best.ckpt"
+        # A saved three-depth config must still select the old key layout.
+        old = OmegaConf.to_container(train_cfg, resolve=False)
+        for key in ("stage1_depth", "stage2_depth", "stage3_depth",
+                    "stage4_depth", "share_stage_gates"):
+            del old["network"][key]
+        old["network"].update(
+            encoder_depth=2, bottleneck_depth=12, decoder_depth=2,
+        )
+        (tmp_path / "hydra").mkdir()
+        OmegaConf.save(OmegaConf.create(old), tmp_path / "hydra/config.yaml")
+        forecast.training_run_dir = str(tmp_path)
+        resolved = resolve_forecast_config(forecast)
+        assert resolved.inference_module.network.bottleneck_depth == 12
+        assert "stage2_depth" not in resolved.inference_module.network
+        assert resolved.inference_module._target_ == (
+            "MyModel.modules.SameArchForecastModule"
+        )
+        assert resolved.ckpt_path == str(tmp_path / "best.ckpt")
 
     def test_pipelines_instantiate_with_pole_crop(
             self,
@@ -150,9 +185,9 @@ class TestSwinUNet1p5ConfigsUnittest:
 
         assert list(network.raw_grid_shape) == [240, 121]
         assert network.pole_index == 0
-        assert network.encoder_depth == 2
-        assert network.bottleneck_depth == 12
-        assert network.decoder_depth == 2
+        assert network.stage1_depth == network.stage4_depth == 2
+        assert network.stage2_depth == network.stage3_depth == 6
+        assert network.share_stage_gates is True
         assert list(network.window_size) == [12, 12]
 
     def test_pole_settings_follow_network(

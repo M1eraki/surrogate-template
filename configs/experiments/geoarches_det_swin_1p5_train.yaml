@@ -1,0 +1,23 @@
+# @package _global_
+defaults:
+  - override /data: geoarches_det_1p5
+  - override /pre_pipeline: geoarches_det
+  - override /post_pipeline: geoarches_det
+  - override /network: geoarches_det_swin_1p5
+  - override /train_module: geoarches_det_swin_1p5
+  - _self_
+
+exp_name: geoarches_det_swin_1p5_001
+seed: 1
+batch_size: 1
+num_workers: 8
+
+trainer:
+  accelerator: gpu
+  devices: 1
+  precision: bf16-mixed
+  strategy: auto
+  accumulate_grad_batches: 8
+  num_nodes: 1
+  max_epochs: -1
+  max_steps: ${train_module.total_steps}

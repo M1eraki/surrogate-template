@@ -195,6 +195,7 @@ class TestForecastPhaseFunctional:
         assert figure.axes[0].get_legend() is None
         assert len(figure.legends[0].get_texts()) == 4
         assert (tmp_path / "totals.png").exists()
+        assert (tmp_path / "totals.pdf").read_bytes().startswith(b"%PDF-")
         plt.close(figure)
 
     def test_dominance_figure_prints_share_and_valid_hour(

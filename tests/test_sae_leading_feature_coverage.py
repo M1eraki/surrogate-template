@@ -183,6 +183,7 @@ class TestLeadingCoverageFunctional:
         assert bars[0]._colorbar.vmax == pytest.approx(mean[:, 0].max())
         assert bars[1]._colorbar.vmax == pytest.approx(1.0)
         assert (tmp_path / "seasonal.png").exists()
+        assert (tmp_path / "seasonal.pdf").read_bytes().startswith(b"%PDF-")
         plt.close(figure)
 
 

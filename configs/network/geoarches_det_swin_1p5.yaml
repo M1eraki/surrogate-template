@@ -1,0 +1,41 @@
+_target_: MyModel.networks.geoarches_det_swin_network.GeoArchesDetSwinNetwork
+
+# Input data are longitude-major. The module removes one pole row.
+raw_grid_shape: [240, 121]
+pole_index: 0
+expected_pole_lat: -90.0
+coord_source_path: ${data.train_path}
+
+# Match geoarches_det_rope_002.
+emb_dim: 192
+out_emb_dim: 384
+cond_dim: 256
+num_heads: [6, 12, 12, 6]
+patch_size: [2, 2, 2]
+surface_ch: 4
+level_ch: 6
+n_concatenated_states: 0
+final_interpolation: false
+use_constant_masks: false
+droppath_coeff: 0.2
+dropout: 0.0
+depth_multiplier: 1
+use_skip: true
+first_interaction_layer: null
+axis_attn: true
+mlp_layer: swiglu
+mlp_ratio: 4.0
+
+# Match same_arch_swin_unet_1p5 at each horizontal token spacing.
+spatial_pos_encoding: spherical_rope
+hires_rope_max_l: 26    # 7 * 11.25 / 3, token spacing 3 degrees
+lowres_rope_max_l: 13   # 7 * 11.25 / 6, token spacing 6 degrees
+rope_alpha: 0.025
+
+# (vertical, longitude, latitude), with half shifts in odd blocks.
+window_size_stage1: [1, 12, 12]
+window_size_stage2: [1, 6, 6]
+window_size_stage3: [1, 6, 6]
+window_size_stage4: [1, 12, 12]
+use_shift: true
+gradient_checkpointing: true

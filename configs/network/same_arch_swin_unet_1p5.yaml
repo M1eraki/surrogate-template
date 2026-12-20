@@ -16,9 +16,12 @@ expected_pole_lat: -90.0
 # 120 x 60 tokens (patch 2) -> Swin; 60 x 30 tokens -> global attention.
 hires_features: 512
 n_heads: 8
-encoder_depth: 2
-bottleneck_depth: 12
-decoder_depth: 2
+stage1_depth: 2
+stage2_depth: 6
+stage3_depth: 6
+stage4_depth: 2
+# Each low-resolution stage shares one gate across its own blocks.
+share_stage_gates: true
 window_size: [12, 12]   # (lon, lat) in tokens, about 36 x 36 degrees
 shift_size: [6, 6]
 mult: 2

@@ -12,7 +12,7 @@ defaults:
   - _self_
 
 exp_name: same_arch_swin_unet_1p5_forecast
-ckpt_path: data/models/same_arch_det_train_240_121/best.ckpt
+ckpt_path: data/models/same_arch_swin_unet_1p5_train/best.ckpt
 
 io:
   data_path: ${data.test_path}

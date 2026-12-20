@@ -488,18 +488,19 @@ class TestLifecycleFiguresUnittest:
         r'''Bold group labels; a two-ended bar spans each pair of rows.'''
         figure = figures.plot_onset_z500_composites(
             _make_z500_fields(3), Z500_LATITUDE, Z500_LONGITUDE,
-            tmp_path / "z500", formats=("png",),
+            tmp_path / "z500",
         )
         plt.close(figure)
 
         assert (tmp_path / "z500.png").is_file()
+        assert (tmp_path / "z500.pdf").read_bytes().startswith(b"%PDF-")
         assert figure.get_size_inches()[0] == pytest.approx(
             figures.Z500_WIDTH_IN,
         )
         labels = [text for text in figure.texts
                   if text.get_fontweight() == "bold"]
         assert [text.get_text() for text in labels] == [
-            "Blocking", "Control", "Blocking", "Control",
+            "Blocking", "Non-blocking", "Blocking", "Non-blocking",
         ]
         renderer = figure.canvas.get_renderer()
         boxes = [text.get_window_extent(renderer) for text in labels]

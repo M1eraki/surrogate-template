@@ -14,8 +14,8 @@ Layout for the 1.5 degree grid without its south-pole row
 2. Encoder: Swin window blocks at 120 x 60.
 3. ``DownSample``: 2x2 token merge -> 60 x 30 tokens, width
    ``2d``.
-4. Bottleneck: global attention blocks (``StageTransformerBlock``)
-   over all 1800 tokens.
+4. Stages 2 and 3 attend globally over all 1800 tokens. Each
+   stage can share one gate projection among its own blocks.
 5. ``UpSample`` back to 120 x 60, width ``d``; the encoder output is
    concatenated and projected back to ``d``.
 6. Decoder: Swin window blocks at 120 x 60.
@@ -42,7 +42,7 @@ from .swin_2d_layers import SwinBlock2D
 from .token_coords import build_token_mesh_features
 from .transformer import RandomFourierEmbedding, Tokenizer
 from .transformer_conv_pixelshuffle import ConvPixelShuffleHead
-from .transformer_unet import StageTransformerBlock
+from .transformer_unet import _make_stage
 
 
 main_logger = logging.getLogger(__name__)
@@ -52,6 +52,59 @@ __all__ = ["TransformerSwinUNet"]
 
 PATCH_SIZE = 2
 GRID_DIVISOR = 4
+
+
+def _apply_blocks(
+        blocks: torch.nn.ModuleList,
+        tokens: torch.Tensor,
+        conditioning: torch.Tensor,
+        use_checkpoint: bool,
+) -> torch.Tensor:
+    r'''Apply each block to tokens with the same embedding or gate vector.'''
+    recompute = use_checkpoint and torch.is_grad_enabled()
+    for block in blocks:
+        if recompute:
+            tokens = checkpoint(
+                block, tokens, conditioning, use_reentrant=False,
+            )
+        else:
+            tokens = block(tokens, conditioning)
+    return tokens
+
+
+class _GlobalStage(torch.nn.Module):
+    r'''Global blocks with a single optional gate projection per stage.'''
+
+    def __init__(
+            self,
+            depth: int,
+            n_features: int,
+            n_embedding: int,
+            share_stage_gates: bool,
+            **kwargs,
+    ) -> None:
+        super().__init__()
+        self.gate_layer = (
+            torch.nn.Linear(n_embedding, 2 * n_features)
+            if share_stage_gates and depth > 0 else None
+        )
+        self.blocks = _make_stage(
+            depth=depth,
+            n_features=n_features,
+            n_embedding=n_embedding,
+            external_gate=share_stage_gates,
+            **kwargs,
+        )
+
+    def forward(
+            self,
+            tokens: torch.Tensor,
+            embedding: torch.Tensor,
+            use_checkpoint: bool,
+    ) -> torch.Tensor:
+        if self.gate_layer is not None:
+            embedding = self.gate_layer(embedding)
+        return _apply_blocks(self.blocks, tokens, embedding, use_checkpoint)
 
 
 class TransformerSwinUNet(torch.nn.Module):
@@ -77,8 +130,9 @@ class TransformerSwinUNet(torch.nn.Module):
         Attention heads at both resolutions.
     encoder_depth : int, optional, default = 2
         Swin blocks before the down-sampling.
-    bottleneck_depth : int, optional, default = 12
-        Global attention blocks at the low resolution.
+    bottleneck_depth : int, optional
+        Legacy single bottleneck depth (12 by default). Old configs
+        retain their per-block gates and checkpoint keys.
     decoder_depth : int, optional, default = 2
         Swin blocks after the up-sampling.
     window_size : sequence of int, optional, default = (12, 12)
@@ -105,6 +159,12 @@ class TransformerSwinUNet(torch.nn.Module):
     use_checkpoint : bool, optional, default = False
         If True, recompute block activations in the backward pass
         during training to save memory.
+    stage1_depth, stage4_depth : int, optional
+        Override encoder and decoder depths in the four-stage layout.
+    stage2_depth, stage3_depth : int, optional
+        Supply both to split the global bottleneck into two stages.
+    share_stage_gates : bool, optional, default = False
+        Project the embedding once per low-resolution stage.
 
     Attributes
     ----------
@@ -141,7 +201,7 @@ class TransformerSwinUNet(torch.nn.Module):
             hires_features: int = 512,
             n_heads: int = 8,
             encoder_depth: int = 2,
-            bottleneck_depth: int = 12,
+            bottleneck_depth: Optional[int] = None,
             decoder_depth: int = 2,
             window_size: Sequence[int] = (12, 12),
             shift_size: Sequence[int] = (6, 6),
@@ -154,11 +214,36 @@ class TransformerSwinUNet(torch.nn.Module):
             wave_length: float = 0.1,
             head_hidden_channels: int = 256,
             use_checkpoint: bool = False,
+            stage1_depth: Optional[int] = None,
+            stage2_depth: Optional[int] = None,
+            stage3_depth: Optional[int] = None,
+            stage4_depth: Optional[int] = None,
+            share_stage_gates: bool = False,
     ) -> None:
         super().__init__()
+        if stage1_depth is not None:
+            encoder_depth = stage1_depth
+        if stage4_depth is not None:
+            decoder_depth = stage4_depth
+        if stage2_depth is None and stage3_depth is None:
+            if share_stage_gates:
+                raise ValueError(
+                    "Shared gates require stage2_depth and stage3_depth."
+                )
+            if bottleneck_depth is None:
+                bottleneck_depth = 12
+            low_depths = (bottleneck_depth,)
+        else:
+            if stage2_depth is None or stage3_depth is None:
+                raise ValueError("Set both stage2_depth and stage3_depth.")
+            if bottleneck_depth is not None:
+                raise ValueError(
+                    "bottleneck_depth conflicts with split stage depths."
+                )
+            low_depths = (stage2_depth, stage3_depth)
         self._validate_config(
             lat_deg, lon_deg,
-            (encoder_depth, bottleneck_depth, decoder_depth),
+            (encoder_depth, *low_depths, decoder_depth),
         )
         self.n_input = int(n_input)
         self.n_output = int(n_output)
@@ -202,17 +287,28 @@ class TransformerSwinUNet(torch.nn.Module):
             input_resolution=(1, *self.token_shape),
             output_resolution=(1, *self.low_token_shape),
         )
-        self.bottleneck_blocks = torch.nn.ModuleList([
-            StageTransformerBlock(
-                n_features=self.lowres_features,
-                n_heads=n_heads,
-                n_embedding=self.n_embedding,
-                mesh_features=lowres_mesh,
-                mult=mult,
-                rope_alpha=rope_alpha,
+        global_kwargs = dict(
+            n_features=self.lowres_features,
+            n_heads=n_heads,
+            n_embedding=self.n_embedding,
+            mesh_features=lowres_mesh,
+            mult=mult,
+            rope_alpha=rope_alpha,
+        )
+        if bottleneck_depth is not None:
+            self.bottleneck_blocks = _make_stage(
+                depth=bottleneck_depth, **global_kwargs,
             )
-            for _ in range(int(bottleneck_depth))
-        ])
+        else:
+            self.bottleneck_blocks = None
+            self.stage2 = _GlobalStage(
+                stage2_depth, share_stage_gates=share_stage_gates,
+                **global_kwargs,
+            )
+            self.stage3 = _GlobalStage(
+                stage3_depth, share_stage_gates=share_stage_gates,
+                **global_kwargs,
+            )
         self.upsample = UpSample(
             in_dim=self.lowres_features,
             out_dim=self.hires_features,
@@ -350,47 +446,6 @@ class TransformerSwinUNet(torch.nn.Module):
             dtype=in_tensor.dtype,
         )
 
-    def _apply_blocks(
-            self,
-            blocks: torch.nn.ModuleList,
-            tokens: torch.Tensor,
-            embedding: torch.Tensor,
-    ) -> torch.Tensor:
-        r'''
-        Run blocks in order, with optional activation checkpointing.
-
-        Parameters
-        ----------
-        blocks : torch.nn.ModuleList
-            Blocks taking ``(tokens, embedding)``.
-        tokens : torch.Tensor
-            Input tokens.
-        embedding : torch.Tensor
-            Time embedding.
-
-        Returns
-        -------
-        torch.Tensor
-            Output tokens.
-
-        Examples
-        --------
-        >>> out = net._apply_blocks(net.encoder_blocks, tokens, emb)
-        '''
-        recompute = (
-            self.use_checkpoint
-            and self.training
-            and torch.is_grad_enabled()
-        )
-        for block in blocks:
-            if recompute:
-                tokens = checkpoint(
-                    block, tokens, embedding, use_reentrant=False,
-                )
-            else:
-                tokens = block(tokens, embedding)
-        return tokens
-
     def _validate_input(
             self,
             in_tensor: torch.Tensor,
@@ -454,17 +509,22 @@ class TransformerSwinUNet(torch.nn.Module):
         self._validate_input(in_tensor)
         embedding = self._embedding(in_tensor, pseudo_time)
         tokens = self.tokenizer(in_tensor)
-        tokens = self._apply_blocks(
-            self.encoder_blocks, tokens, embedding,
+        recompute = self.use_checkpoint and self.training
+        tokens = _apply_blocks(
+            self.encoder_blocks, tokens, embedding, recompute,
         )
         skip = tokens
         tokens = self.downsample(tokens)
-        tokens = self._apply_blocks(
-            self.bottleneck_blocks, tokens, embedding,
-        )
+        if self.bottleneck_blocks is not None:
+            tokens = _apply_blocks(
+                self.bottleneck_blocks, tokens, embedding, recompute,
+            )
+        else:
+            tokens = self.stage2(tokens, embedding, recompute)
+            tokens = self.stage3(tokens, embedding, recompute)
         tokens = self.upsample(tokens)
         tokens = self.skip_fusion(torch.cat((tokens, skip), dim=-1))
-        tokens = self._apply_blocks(
-            self.decoder_blocks, tokens, embedding,
+        tokens = _apply_blocks(
+            self.decoder_blocks, tokens, embedding, recompute,
         )
         return self.head(tokens, embedding)

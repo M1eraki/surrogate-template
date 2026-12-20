@@ -33,6 +33,9 @@ _TRAINING_CONFIG_CANDIDATES = (
 )
 _TRAINING_CKPT_NAME = "best.ckpt"
 _TRAIN_TO_FORECAST_TARGET_OVERRIDES = {
+    "MyModel.modules.pole_cropped_train_module.PoleCroppedSameArchTrainModule": (
+        "MyModel.modules.SameArchForecastModule"
+    ),
     "MyModel.modules.SameArchFlowCRPSTrainModule": (
         "MyModel.modules.SameArchFlowForecastModule"
     ),

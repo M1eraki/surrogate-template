@@ -3,18 +3,20 @@ r'''Tests for MyModel/flow_sae/plot_flow_sae_blocking_feature_evolution.py.
 
 Writes a strict flow test cache of four days with all 25 Euler steps
 stacked in blocks, a strict online SAE and a lifecycle run with two
-kept blocking events, one excluded event and two matched controls,
-then runs the script end to end: the sums and counts against direct
-encoding of each case's 25 rows, the case layout, the tables, the
-figures, the reuse of saved sums and the fixed-noise label; plus the
-feature order, the normalisation, the colour levels, the panels and
-the error conditions.
+kept blocking events, one excluded event and two matched controls (so
+one event has both a blocking case and a control), then runs the
+script end to end: the sums and counts against direct encoding of each
+case's 25 rows, the case layout, the tables, the figures of the
+matched event only, the reuse of saved sums and the fixed-noise label;
+plus the ranking of the strongest features, the panels and the error
+conditions.
 '''
 
 # System modules
 import pathlib
 
 # External modules
+from matplotlib.colors import to_rgba
 import numpy as np
 import pandas as pd
 import pytest
@@ -76,6 +78,8 @@ EXPECTED_GROUPS = ["blocking", "blocking", "non_blocking", "non_blocking"]
 EXPECTED_EVENTS = ["E20200102", "E20200103", "E20200103", "E20200104"]
 EXPECTED_ROWS = [0, 0, 1, 1]
 EXPECTED_COLUMNS = [0, 1, 1, 2]
+# Only E20200103 has both a blocking case (1) and a control (2).
+EXPECTED_PAIRS = [(1, 2)]
 CLOSE = {"rtol": 1e-5, "atol": 1e-6}
 
 
@@ -171,29 +175,21 @@ def _make_region_mask() -> np.ndarray:
     )
 
 
-def _make_plot_data(
-        rows: list,
-        columns: list,
-        fixed: bool = False,
-) -> dict:
-    r'''Return collected data of synthetic sums for the panels.'''
+def _make_plot_data(fixed: bool = False, n_features: int = 6) -> dict:
+    r'''Return collected data of a blocking case and its control.'''
     rng = np.random.default_rng(seed=SEED)
-    n_cases = len(rows)
-    sums = rng.random((n_cases, 25, 6)).astype(np.float32)
-    sums[:, :, 5] = 0.0
-    groups = ["blocking" if row == 0 else "non_blocking" for row in rows]
+    sums = rng.random((2, 25, n_features)).astype(np.float32)
     return {
         "euler_step": np.arange(1, 26),
         "pseudo_time": np.arange(25) / 25.0,
         "sum_global": sums,
         "sum_region": sums / 2.0,
-        "row": np.asarray(rows),
-        "column": np.asarray(columns),
-        "group": np.asarray(groups),
-        "event_id": np.asarray(EXPECTED_EVENTS[:n_cases]),
-        "init_time": EXPECTED_INITS[:n_cases],
+        "group": np.array(["blocking", "non_blocking"]),
+        "event_id": np.array(["E20200103", "E20200103"]),
+        "control_rank": np.array([0, 1]),
+        "init_time": EXPECTED_INITS[1:3],
         "lead": np.int64(1),
-        "n_dict": np.int64(6),
+        "n_dict": np.int64(n_features),
         "k": np.int64(2),
         "fixed_noise": np.bool_(fixed),
         "noise_seed": np.int64(1),
@@ -207,6 +203,16 @@ def _load_npz(path: pathlib.Path) -> dict:
     r'''Return the arrays of an npz file.'''
     with np.load(path, allow_pickle=False) as data:
         return {key: data[key] for key in data.files}
+
+
+def _feature_labels(ax: object) -> list:
+    r'''Return the feature numbers written below a panel.'''
+    return [text.get_text() for text in ax.texts]
+
+
+def _bar_heights(ax: object) -> list:
+    r'''Return the heights of the bars of a panel.'''
+    return [bar.get_height() for bar in ax.patches]
 
 
 @pytest.fixture()
@@ -299,52 +305,69 @@ class TestBlockingEvolutionFunctional:
             data["pseudo_time"], np.arange(25) / 25.0,
         )
 
-    def test_main_writes_tables_and_figures(
+    def test_main_draws_only_the_matched_event(
             self,
             blocking_run: dict,
     ) -> None:
-        r'''Cases, active entries, orders and figures are written.'''
+        r'''Only events with a blocking case and a control are drawn.'''
+        out = fe.main(blocking_run["argv"])
+
+        for token_set in fe.TOKEN_SETS:
+            assert (
+                out / f"top5_features_E20200103_{token_set}.png"
+            ).is_file()
+            for event in ("E20200102", "E20200104"):
+                assert not (
+                    out / f"top5_features_{event}_{token_set}.png"
+                ).exists()
+
+    def test_main_writes_the_ranked_tables(
+            self,
+            blocking_run: dict,
+    ) -> None:
+        r'''Top-feature tables rank every case and step by activation.'''
         out = fe.main(blocking_run["argv"])
 
         data = _load_npz(out / fe.RESULT_FILE)
         cases = pd.read_csv(out / "cases.csv")
-        table = pd.read_csv(out / "case_feature_by_step.csv")
+        active = pd.read_csv(out / "case_feature_by_step.csv")
         assert cases["event_id"].tolist() == EXPECTED_EVENTS
         assert cases["init_time"].tolist()[0] == "2020-01-01 00:00"
-        assert len(table) == int((data["sum_global"] > 0).sum())
-        assert (table["sum_global"] > 0).all()
-        first = table.iloc[0]
-        np.testing.assert_allclose(
-            first["sum_region"],
-            data["sum_region"][0, int(first["euler_step"]) - 1,
-                               int(first["feature"])],
-            **CLOSE,
-        )
+        assert len(active) == int((data["sum_global"] > 0).sum())
         for token_set in fe.TOKEN_SETS:
-            assert (out / f"{fe.FIGURE_STEM}_{token_set}.png").is_file()
-            order = pd.read_csv(out / f"feature_order_{token_set}.csv")
-            assert order["rank"].tolist() == list(range(1, len(order) + 1))
+            table = pd.read_csv(out / f"top5_features_{token_set}.csv")
+            sums = data[f"sum_{token_set}"]
+            first = table[(table["event_id"] == "E20200103")
+                          & (table["group"] == "non_blocking")
+                          & (table["euler_step"] == 25)]
+            totals = sums[2, 24].astype(np.float64)
+            order = np.argsort(-totals, kind="stable")[:5]
+            assert len(table) == 4 * 25 * 5
+            assert first["rank"].tolist() == [1, 2, 3, 4, 5]
+            assert first["feature"].tolist() == np.where(
+                totals[order] > 0, order, fe.NO_FEATURE,
+            ).tolist()
+            np.testing.assert_allclose(
+                first["total_activation"], totals[order], **CLOSE,
+            )
 
-    def test_main_shared_top_features_name_their_outputs(
+    def test_main_n_ranks_and_output_name_their_files(
             self,
             blocking_run: dict,
             tmp_path: pathlib.Path,
     ) -> None:
-        r'''Shared scaling and a feature limit suffix the outputs.'''
+        r'''The number of ranks names the files in --output.'''
         custom = tmp_path / "custom"
         argv = blocking_run["argv"] + [
-            "--normalise", "shared", "--top-features", "5",
-            "--output", str(custom),
+            "--n-ranks", "3", "--output", str(custom),
         ]
 
         out = fe.main(argv)
 
         assert out == custom
-        for token_set in fe.TOKEN_SETS:
-            name = f"{token_set}_shared_top5"
-            assert (out / f"{fe.FIGURE_STEM}_{name}.png").is_file()
-            order = pd.read_csv(out / f"feature_order_{name}.csv")
-            assert len(order) == 5
+        assert (out / "top3_features_E20200103_global.png").is_file()
+        table = pd.read_csv(out / "top3_features_region.csv")
+        assert sorted(table["rank"].unique()) == [1, 2, 3]
 
     def test_main_reuses_saved_results(
             self,
@@ -395,15 +418,14 @@ class TestBlockingEvolutionUnittest:
     r'''Isolated tests of the helpers.'''
 
     def test_parser_defaults_follow_the_swap(self) -> None:
-        r'''Defaults read the all-step cache, k128 and lead 1.'''
+        r'''Defaults read the all-step cache, k128, lead 1, five ranks.'''
         args = fe.build_parser().parse_args([])
 
         assert args.cache == fe.CACHE_PATH
         assert args.cache.parent.name == "all_steps"
         assert args.sae.parent.name == "dict_m8192_k128"
         assert args.lifecycle_dir == fe.LIFECYCLE_DIR
-        assert (args.lead, args.normalise, args.levels) == (1, "panel", 8)
-        assert args.top_features == 0
+        assert (args.lead, args.n_ranks) == (1, 5)
         assert tuple(args.token_region) == tuple(
             composites.DEFAULT_TOKEN_REGION
         )
@@ -435,6 +457,15 @@ class TestBlockingEvolutionUnittest:
         ]
         assert cases["event_id"].tolist() == EXPECTED_EVENTS[1:]
         assert cases["column"].tolist() == [0, 0, 1]
+
+    def test_matched_pairs_keep_events_with_both_cases(
+            self,
+            blocking_run: dict,
+    ) -> None:
+        r'''Only a blocking case with a rank-1 control forms a pair.'''
+        cases = fe.select_cases(blocking_run["lifecycle_dir"])
+
+        assert fe.matched_pairs(cases) == EXPECTED_PAIRS
 
     def test_case_indices_find_cached_snapshots(self) -> None:
         r'''Every initial time maps to its snapshot index.'''
@@ -469,95 +500,113 @@ class TestBlockingEvolutionUnittest:
                 totals[f"count_{label}"], (rows[:, mask] > 0).sum(axis=1),
             )
 
-    def test_feature_order_sorts_by_centroid(self) -> None:
-        r'''Active features are ordered from early to late steps.'''
-        sums = np.zeros((2, 25, 4))
-        sums[:, :3, 0] = 1.0
-        sums[:, 22:, 1] = 2.0
-        sums[:, 11:14, 3] = 3.0
+    def test_top_features_rank_by_total_activation(self) -> None:
+        r'''Features are ranked per step; ties keep the lower number.'''
+        sums = np.array([
+            [[1.0, 4.0, 2.0, 4.0]],
+            [[0.5, 0.0, 3.0, 1.0]],
+        ])
 
-        order = fe.feature_order(sums, np.arange(1, 26))
+        features, values = fe.top_features(sums, 3)
 
-        assert order["feature"].tolist() == [0, 3, 1]
+        assert features.shape == (2, 1, 3)
+        assert features[0, 0].tolist() == [1, 3, 2]
+        assert features[1, 0].tolist() == [2, 3, 0]
+        np.testing.assert_allclose(values[0, 0], [4.0, 4.0, 2.0])
+        np.testing.assert_allclose(values[1, 0], [3.0, 1.0, 0.5])
+
+    def test_top_feature_table_lists_every_case_step_and_rank(
+            self,
+    ) -> None:
+        r'''The table holds one row per case, step and rank.'''
+        data = _make_plot_data()
+
+        table = fe.top_feature_table(data, "region", 2)
+
+        features, values = fe.top_features(data["sum_region"], 2)
+        assert len(table) == 2 * 25 * 2
+        assert table["init_time"].iloc[0] == "2020-01-02 00:00"
+        assert table["feature"].tolist() == features.ravel().tolist()
         np.testing.assert_allclose(
-            order["centroid_step"], [2.0, 13.0, 24.0],
+            table["total_activation"], values.ravel(), **CLOSE,
         )
-        np.testing.assert_allclose(order["mean_total"], [3.0, 9.0, 6.0])
+        assert table["rank"].tolist()[:4] == [1, 2, 1, 2]
 
-    def test_feature_order_keeps_the_strongest_features(self) -> None:
-        r'''A feature limit keeps the largest mean totals.'''
-        sums = np.zeros((1, 25, 4))
-        sums[0, :3, 0] = 1.0
-        sums[0, 22:, 1] = 2.0
-        sums[0, 11:14, 3] = 3.0
+    def test_feature_colours_follow_first_appearance(self) -> None:
+        r'''Features take palette colours in order; NO_FEATURE none.'''
+        features = np.array([[7, 3], [fe.NO_FEATURE, 7], [5, 3]])
 
-        order = fe.feature_order(sums, np.arange(1, 26), top=2)
+        colours = fe.feature_colours(features)
 
-        assert order["feature"].tolist() == [3, 1]
+        assert list(colours) == [7, 3, 5]
+        assert [colours[feature] for feature in (7, 3, 5)] == list(
+            fe.PALETTE[:3]
+        )
 
-    def test_normalise_scales_per_panel_or_shared(self) -> None:
-        r'''Panel peaks scale each case, shared peaks all cases.'''
-        sums = np.zeros((2, 3, 2))
-        sums[0, :, 0] = [1.0, 2.0, 4.0]
-        sums[1, :, 0] = [8.0, 0.0, 0.0]
-        sums[1, :, 1] = [0.0, 3.0, 0.0]
+    def test_plot_pair_draws_one_rank_per_row(self) -> None:
+        r'''Row r shows the r-th strongest totals as bars, numbered.'''
+        data = _make_plot_data()
 
-        panel = fe.normalise(sums, np.array([1, 0]))
-        shared = fe.normalise(sums, np.array([1, 0]), "shared")
+        figure = fe.plot_pair(data, 0, 1, "global", 3)
 
-        np.testing.assert_allclose(panel[0, 1], [0.25, 0.5, 1.0])
-        np.testing.assert_allclose(panel[1, 1], [1.0, 0.0, 0.0])
-        np.testing.assert_allclose(shared[0, 1], [0.125, 0.25, 0.5])
-        np.testing.assert_allclose(shared[1, 0], [0.0, 1.0, 0.0])
+        axes = np.array(figure.axes).reshape(3, 2)
+        features, values = fe.top_features(data["sum_global"], 3)
+        for rank in range(3):
+            for column in range(2):
+                ax = axes[rank, column]
+                np.testing.assert_allclose(
+                    _bar_heights(ax), values[column, :, rank], **CLOSE,
+                )
+                np.testing.assert_allclose(
+                    [bar.get_x() + bar.get_width() / 2
+                     for bar in ax.patches],
+                    np.arange(1, 26), **CLOSE,
+                )
+                assert _feature_labels(ax) == [
+                    str(feature) for feature in features[column, :, rank]
+                ]
+        assert axes[0, 0].get_title() == (
+            "Blocking, Day −1: 2020-01-02 00 UTC"
+        )
+        assert axes[0, 1].get_title() == (
+            "Matched non-blocking: 2020-01-03 00 UTC"
+        )
+        assert axes[2, 0].get_ylabel() == "Rank 3\ntotal activation"
+        assert "Total activation over all 512 tokens" in (
+            figure._suptitle.get_text()
+        )
 
-    def test_level_colormap_has_white_zero_and_stepped_bins(self) -> None:
-        r'''Zero is white, any positive fraction takes a colour.'''
-        cmap, norm, bounds = fe.level_colormap(4)
+    def test_plot_pair_gives_each_feature_one_colour(self) -> None:
+        r'''A feature has one bar colour in every panel, its own.'''
+        data = _make_plot_data()
 
-        assert cmap.N == 5
-        np.testing.assert_allclose(cmap(0), (1.0, 1.0, 1.0, 1.0))
-        assert int(norm(0.0)) == 0
-        assert int(norm(1.0e-6)) == 1
-        assert int(norm(0.3)) == 2
-        assert int(norm(1.0)) == 4
+        figure = fe.plot_pair(data, 0, 1, "global", 3)
+
+        axes = np.array(figure.axes).reshape(3, 2)
+        features, _ = fe.top_features(data["sum_global"], 3)
+        seen: dict = {}
+        for rank in range(3):
+            for column in range(2):
+                bars = axes[rank, column].patches
+                for feature, bar in zip(features[column, :, rank], bars):
+                    seen.setdefault(int(feature), set()).add(
+                        tuple(bar.get_facecolor())
+                    )
+        assert all(len(colours) == 1 for colours in seen.values())
+        assert len({min(colours) for colours in seen.values()}) == len(seen)
         np.testing.assert_allclose(
-            bounds, [0.0, fe.ZERO_EDGE, 0.25, 0.5, 0.75, 1.0],
+            axes[0, 0].patches[0].get_facecolor(), to_rgba(fe.PALETTE[0]),
         )
-        assert fe._level_labels(bounds) == [
-            "0", ">0", "0.25", "0.5", "0.75", "1",
-        ]
 
-    def test_plot_cases_draws_cases_in_their_slots(self) -> None:
-        r'''Panels hold the normalised sums under their case titles.'''
-        data = _make_plot_data([0, 0, 1], [0, 1, 1])
+    def test_plot_pair_names_region_and_fixed_noise(self) -> None:
+        r'''The title gives the event, token region and fixed noise.'''
+        data = _make_plot_data(fixed=True)
 
-        figure, order = fe.plot_cases(data, "global")
-
-        axes = figure.axes[:4]
-        values = fe.normalise(
-            data["sum_global"], order["feature"].to_numpy(),
-        )
-        assert order["centroid_step"].is_monotonic_increasing
-        assert 5 not in order["feature"].tolist()
-        np.testing.assert_allclose(axes[0].images[0].get_array(), values[0])
-        assert axes[0].get_title() == (
-            "Blocking E20200102\nDay −1: 2020-01-01 00 UTC"
-        )
-        assert axes[3].get_title() == (
-            "Non-blocking 2020-01-03 00 UTC\nmatched to E20200103"
-        )
-        assert axes[2].texts[0].get_text() == (
-            "No matched\nnon-blocking case"
-        )
-        assert "All 512 tokens" in figure._suptitle.get_text()
-
-    def test_plot_cases_names_region_and_fixed_noise(self) -> None:
-        r'''The title gives the token region and a fixed noise.'''
-        data = _make_plot_data([0, 1], [0, 0], fixed=True)
-
-        figure, _ = fe.plot_cases(data, "region", "shared", 3)
+        figure = fe.plot_pair(data, 0, 1, "region")
 
         title = figure._suptitle.get_text()
+        assert len(figure.axes) == 2 * fe.DEFAULT_N_RANKS
+        assert title.startswith("E20200103 · 5 strongest")
         assert "TM sector 0–60°E, 35–85°N (30 tokens)" in title
         assert "fixed initial noise, seed 1" in title
 
@@ -574,9 +623,8 @@ class TestBlockingEvolutionErrors:
         [
             ("--lead", "0"),
             ("--lead", "6"),
-            ("--levels", "1"),
+            ("--n-ranks", "0"),
             ("--batch-size", "0"),
-            ("--top-features", "-1"),
             ("--dpi", "0"),
         ],
     )
@@ -589,6 +637,24 @@ class TestBlockingEvolutionErrors:
         r'''Invalid settings stop the run before any file is read.'''
         with pytest.raises(ValueError, match=option):
             fe.main(blocking_run["argv"] + [option, value])
+
+    def test_main_rejects_run_without_matched_event(
+            self,
+            blocking_run: dict,
+            tmp_path: pathlib.Path,
+    ) -> None:
+        r'''Nothing is drawn when no blocking case has a control.'''
+        lifecycle_dir = _create_lifecycle_dir(
+            tmp_path / "unmatched",
+            controls=(
+                "E20200104_lead1,E20200104,1,2020-01-03,2020-01-04,c2,1,"
+                "2020-01-04,2020-01-05,calendar,1\n"
+            ),
+        )
+        argv = blocking_run["argv"] + ["--lifecycle-dir", str(lifecycle_dir)]
+
+        with pytest.raises(ValueError, match="No blocking case has"):
+            fe.main(argv)
 
     def test_main_rejects_uncached_initial_time(
             self,
@@ -638,7 +704,7 @@ class TestBlockingEvolutionErrors:
             fe.select_cases(lifecycle_dir)
 
     def test_encode_case_rejects_negative_codes(self) -> None:
-        r'''Negative activations would break the white zero.'''
+        r'''Negative activations are refused.'''
         rows = np.ones((2, 4, 3), dtype=np.float32)
         masks = {"global": np.ones(4, dtype=bool)}
 
@@ -648,22 +714,24 @@ class TestBlockingEvolutionErrors:
                 torch.device("cpu"),
             )
 
-    def test_feature_order_rejects_silent_features(self) -> None:
-        r'''Nothing to draw when no feature is active.'''
-        with pytest.raises(ValueError, match="No feature is active"):
-            fe.feature_order(np.zeros((2, 25, 3)), np.arange(1, 26))
+    @pytest.mark.parametrize("n_ranks", [0, 5])
+    def test_top_features_rejects_impossible_ranks(
+            self,
+            n_ranks: int,
+    ) -> None:
+        r'''Ranks must lie between 1 and the number of features.'''
+        with pytest.raises(ValueError, match="n_ranks must lie in 1-4"):
+            fe.top_features(np.ones((2, 4)), n_ranks)
 
-    def test_normalise_rejects_unknown_mode(self) -> None:
-        r'''Only panel and shared normalisations exist.'''
-        with pytest.raises(ValueError, match="Unknown normalisation"):
-            fe.normalise(np.ones((1, 2, 2)), np.array([0]), "global")
-
-    def test_plot_cases_rejects_unknown_token_set(self) -> None:
+    def test_plot_pair_rejects_unknown_token_set(self) -> None:
         r'''Only the global and region sums can be drawn.'''
-        data = _make_plot_data([0], [0])
-
         with pytest.raises(ValueError, match="Unknown token set"):
-            fe.plot_cases(data, "europe")
+            fe.plot_pair(_make_plot_data(), 0, 1, "europe")
+
+    def test_top_feature_table_rejects_unknown_token_set(self) -> None:
+        r'''Only the global and region sums can be ranked.'''
+        with pytest.raises(ValueError, match="Unknown token set"):
+            fe.top_feature_table(_make_plot_data(), "europe")
 
 
 # -----------------------------------------------------------
@@ -673,18 +741,42 @@ class TestBlockingEvolutionErrors:
 class TestBlockingEvolutionEdgeCases:
     r'''Boundary conditions of the blocking feature evolution.'''
 
-    def test_plot_cases_marks_an_event_without_blocking_case(self) -> None:
-        r'''A control-only column leaves its blocking slot empty.'''
-        data = _make_plot_data([0, 1], [0, 1])
+    def test_top_features_mark_ranks_beyond_active_features(self) -> None:
+        r'''A step with too few active features gets NO_FEATURE.'''
+        sums = np.array([[0.0, 2.0, 0.0, 1.0]])
 
-        figure, _ = fe.plot_cases(data, "global")
+        features, values = fe.top_features(sums, 3)
 
-        axes = figure.axes[:4]
-        assert axes[1].texts[0].get_text() == "No blocking case"
-        assert axes[2].texts[0].get_text() == (
-            "No matched\nnon-blocking case"
+        assert features.tolist() == [[1, 3, fe.NO_FEATURE]]
+        np.testing.assert_allclose(values, [[2.0, 1.0, 0.0]])
+
+    def test_plot_pair_labels_missing_features_with_a_dash(self) -> None:
+        r'''A rank without an active feature is labelled with a dash.'''
+        data = _make_plot_data(n_features=3)
+        data["sum_global"][:, :, 2] = 0.0
+
+        figure = fe.plot_pair(data, 0, 1, "global", 3)
+
+        assert set(_feature_labels(figure.axes[4])) == {"–"}
+        np.testing.assert_allclose(_bar_heights(figure.axes[4]), 0.0)
+        np.testing.assert_allclose(
+            figure.axes[4].patches[0].get_facecolor(),
+            to_rgba(fe.NO_FEATURE_COLOUR),
         )
-        assert not axes[1].axison
+
+    def test_feature_colours_repeat_beyond_the_palette(
+            self,
+            capsys: pytest.CaptureFixture,
+    ) -> None:
+        r'''More features than colours reuse the palette, with a warning.'''
+        n_colours = len(fe.PALETTE)
+
+        colours = fe.feature_colours(np.arange(n_colours + 1))
+
+        assert colours[n_colours] == fe.PALETTE[0]
+        assert f"{n_colours + 1} features share {n_colours} colours" in (
+            capsys.readouterr().out
+        )
 
     def test_case_indices_reject_time_before_the_cache(self) -> None:
         r'''A time before the first snapshot is not cached.'''
@@ -693,13 +785,3 @@ class TestBlockingEvolutionEdgeCases:
 
         with pytest.raises(ValueError, match="2019-12-31T18"):
             fe.case_indices(stamps, early, pathlib.Path("test.npy"))
-
-    def test_normalise_keeps_silent_panel_rows_white(self) -> None:
-        r'''A feature silent in one case stays 0 in that panel.'''
-        sums = np.zeros((2, 3, 1))
-        sums[0, :, 0] = [0.0, 1.0, 2.0]
-
-        values = fe.normalise(sums, np.array([0]))
-
-        np.testing.assert_array_equal(values[1, 0], [0.0, 0.0, 0.0])
-        assert np.isfinite(values).all()

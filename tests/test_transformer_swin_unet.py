@@ -71,6 +71,53 @@ def _make_input(
 class TestTransformerSwinUNetFunctional:
     r'''End-to-end tests for the Swin U-Net.'''
 
+    @pytest.mark.parametrize("use_time", [False, True])
+    def test_stage_gate_matches_tied_block_projections(
+            self, use_time: bool,
+    ) -> None:
+        r'''Shared gate gradients equal the sum of individual gradients.'''
+        settings = dict(
+            bottleneck_depth=None, stage2_depth=2, stage3_depth=3,
+            use_time=use_time,
+        )
+        net = _build_net(
+            **settings, share_stage_gates=True, use_checkpoint=True,
+        )
+        reference = _build_net(**settings, share_stage_gates=False)
+        calls = []
+        with torch.no_grad():
+            for stage in (net.stage2, net.stage3):
+                stage.gate_layer.register_forward_hook(
+                    lambda module, *_: calls.append(module),
+                )
+                for block in stage.blocks:
+                    block.gamma_attn.fill_(0.5)
+                    block.gamma_ffn.fill_(0.5)
+        # Copy each shared gate into every local gate of its stage.
+        weights = net.state_dict()
+        for name in ("stage2", "stage3"):
+            stage = getattr(net, name)
+            for key in ("weight", "bias"):
+                shared = weights.pop(f"{name}.gate_layer.{key}")
+                for idx in range(len(stage.blocks)):
+                    weights[f"{name}.blocks.{idx}.gate_layer.{key}"] = shared
+        reference.load_state_dict(weights, strict=True)
+        inputs = _make_input()
+        time = torch.rand(2, 1)
+        out = net(inputs, time)
+        expected = reference(inputs, time)
+        torch.testing.assert_close(out, expected)
+        out.square().sum().backward()
+        expected.square().sum().backward()
+        assert calls == [net.stage2.gate_layer, net.stage3.gate_layer]
+        for name in ("stage2", "stage3"):
+            gate = getattr(net, name).gate_layer
+            blocks = getattr(reference, name).blocks
+            assert gate.bias.grad.abs().sum() > 0
+            for key in ("weight", "bias"):
+                summed = sum(getattr(b.gate_layer, key).grad for b in blocks)
+                torch.testing.assert_close(getattr(gate, key).grad, summed)
+
     def test_forward_keeps_grid_shape(self) -> None:
         r'''The output has the input grid and n_output channels.'''
         net = _build_net(n_output=5)
@@ -205,6 +252,16 @@ class TestTransformerSwinUNetUnittest:
 
 class TestTransformerSwinUNetErrors:
     r'''Error condition tests for the Swin U-Net.'''
+
+    @pytest.mark.parametrize("kwargs", [
+        {"share_stage_gates": True},
+        {"stage2_depth": 6, "bottleneck_depth": None},
+        {"stage2_depth": 6, "stage3_depth": 6, "bottleneck_depth": 12},
+        {"stage2_depth": 6, "stage3_depth": -1, "bottleneck_depth": None},
+    ])
+    def test_invalid_stage_settings(self, kwargs: dict) -> None:
+        with pytest.raises(ValueError, match="depth"):
+            _build_net(**kwargs)
 
     def test_init_rejects_grid_not_divisible_by_four(self) -> None:
         r'''The grid must be a multiple of 4 in both directions.'''

@@ -1,0 +1,6 @@
+defaults:
+  - same_arch_det_1p5
+  - _self_
+
+time_units: hours since 1959-01-01
+time_calendar: proleptic_gregorian

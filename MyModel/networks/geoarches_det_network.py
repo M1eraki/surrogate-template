@@ -346,6 +346,8 @@ class ArchesWeatherCondBackbone(nn.Module):
             raw_spatial_size: Optional[Sequence[int]] = None,
             coord_source_path: Optional[str] = None,
             axis_attn: bool = True,
+            stage_cls: type[CondBasicLayer] = CondBasicLayer,
+            rope_meshes: Optional[tuple[torch.Tensor, torch.Tensor]] = None,
             **kwargs,
     ) -> None:
         super().__init__()
@@ -393,7 +395,9 @@ class ArchesWeatherCondBackbone(nn.Module):
 
         stage1_rope_mesh = None
         stage2_rope_mesh = None
-        if self.spatial_pos_encoding == "spherical_rope":
+        if rope_meshes is not None:
+            stage1_rope_mesh, stage2_rope_mesh = rope_meshes
+        elif self.spatial_pos_encoding == "spherical_rope":
             if raw_spatial_size is None:
                 raise ValueError(
                     "raw_spatial_size must be provided when "
@@ -428,7 +432,7 @@ class ArchesWeatherCondBackbone(nn.Module):
             layer_args["mlp_ratio"] = float(mlp_ratio) * 2.0 / 3.0
             layer_args["mlp_layer"] = SwiGLU
 
-        self.layer1 = CondBasicLayer(
+        self.layer1 = stage_cls(
             dim=self.emb_dim,
             input_resolution=(self.zdim, *self.layer1_shape),
             depth=2 * int(depth_multiplier),
@@ -446,7 +450,7 @@ class ArchesWeatherCondBackbone(nn.Module):
             input_resolution=(self.zdim, *self.layer1_shape),
             output_resolution=(self.zdim, *self.layer2_shape),
         )
-        self.layer2 = CondBasicLayer(
+        self.layer2 = stage_cls(
             dim=self.emb_dim * 2,
             input_resolution=(self.zdim, *self.layer2_shape),
             depth=6 * int(depth_multiplier),
@@ -459,7 +463,7 @@ class ArchesWeatherCondBackbone(nn.Module):
             **layer_args,
             **kwargs,
         )
-        self.layer3 = CondBasicLayer(
+        self.layer3 = stage_cls(
             dim=self.emb_dim * 2,
             input_resolution=(self.zdim, *self.layer2_shape),
             depth=6 * int(depth_multiplier),
@@ -479,7 +483,7 @@ class ArchesWeatherCondBackbone(nn.Module):
             (self.zdim, *self.layer1_shape),
         )
         out_dim = self.emb_dim if not self.use_skip else 2 * self.emb_dim
-        self.layer4 = CondBasicLayer(
+        self.layer4 = stage_cls(
             dim=out_dim,
             input_resolution=(self.zdim, *self.layer1_shape),
             depth=2 * int(depth_multiplier),
@@ -593,7 +597,7 @@ class GeoArchesDetNetwork(nn.Module):
             use_constant_masks=use_constant_masks,
             constant_masks_path=constant_masks_path,
         )
-        self.backbone = ArchesWeatherCondBackbone(
+        self.backbone = self._make_backbone(
             tensor_size=tensor_size,
             emb_dim=emb_dim,
             cond_dim=cond_dim,
@@ -618,6 +622,9 @@ class GeoArchesDetNetwork(nn.Module):
             coord_source_path=coord_source_path,
             axis_attn=axis_attn,
         )
+
+    def _make_backbone(self, **kwargs) -> ArchesWeatherCondBackbone:
+        return ArchesWeatherCondBackbone(**kwargs)
 
     def forward(
             self,

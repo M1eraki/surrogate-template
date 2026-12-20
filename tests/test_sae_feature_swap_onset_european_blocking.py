@@ -251,9 +251,11 @@ class TestOnsetSwapFunctional:
                      "blocking_matrix.png", "blocking_intensity_leads.png",
                      "z500_difference_maps.png"):
             assert (tmp_path / name).is_file()
-        maps_dir = tmp_path / "init_maps" / "2020-02-01"
-        for name in onset.fswap.z500_maps.FIGURE_NAMES.values():
-            assert (maps_dir / name).is_file()
+        for case in ("2020-02-01", "event_mean"):
+            maps_dir = tmp_path / "init_maps" / case
+            for name in onset.fswap.z500_maps.FIGURE_NAMES.values():
+                assert (maps_dir / name).is_file()
+                assert (maps_dir / name).with_suffix(".pdf").is_file()
         roles_table = pd.read_csv(tmp_path / "feature_sets.csv")
         assert roles_table.groupby("role")["colour"].first().to_dict() == {
             "amplified": "blue", "zeroed": "red",

@@ -176,11 +176,12 @@ class TestDominantGroupsFunctional:
 
         sizes, months = figure.axes
         assert [tick.get_text() for tick in sizes.get_xticklabels()] == [
-            "#5 (r6)", "#2 (r3)", "2 others",
+            "#5\n(r6)", "#2\n(r3)", "2 others",
         ]
         assert len(months.patches) == 3 * 12
         assert months.get_legend() is None
         assert (tmp_path / "groups.png").exists()
+        assert (tmp_path / "groups.pdf").read_bytes().startswith(b"%PDF-")
         plt.close(figure)
 
     def test_positions_figure_has_one_row_per_position(
@@ -209,9 +210,10 @@ class TestDominantGroupsFunctional:
         assert months_1.get_legend() is None
         assert months_2.get_legend() is None
         assert [tick.get_text() for tick in bars_2.get_xticklabels()] == [
-            "#1 (r2)", "#3 (r4)",
+            "#1\n(r2)", "#3\n(r4)",
         ]
         assert (tmp_path / "positions.png").exists()
+        assert (tmp_path / "positions.pdf").read_bytes().startswith(b"%PDF-")
         plt.close(figure)
 
     def test_parser_combines_the_first_three_positions(self) -> None:

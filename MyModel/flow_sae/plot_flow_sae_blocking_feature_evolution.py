@@ -5,13 +5,14 @@
 #
 #    Copyright (C) 2026  Chaopeng Ji
 
-r'''Euler-step evolution of flow-SAE features in blocking cases.
+r'''Strongest flow-SAE features at each Euler step of blocking cases.
 
-For every blocking and non-blocking case of the onset swap
-(``feature_swap_onset_european_blocking`` with ``--lifecycle-dir``),
-the forecast of ``flow_train_003`` started at 00 UTC of the case day is
-followed through its 25 Euler steps, and the total activation of every
-SAE feature is drawn against the step, one panel per case.
+For every blocking case of the onset swap that has a matched
+non-blocking case (``feature_swap_onset_european_blocking`` with
+``--lifecycle-dir``), the forecasts of ``flow_train_003`` started at 00
+UTC of both case days are followed through their 25 Euler steps; at
+every step the SAE features are ranked by their total activation and
+the strongest ones are drawn against the step.
 
 Cases
     The lead-L onset cases and matched controls of a
@@ -21,30 +22,29 @@ Cases
     are exactly those of its runs: Day -L of every event with an
     available pre-onset phase (blocking) and the lead-L matched
     controls (non-blocking).  With lead 1 these are 8 blocking and 5
-    non-blocking initial times.
+    non-blocking initial times; 5 events have both.
 
 Activations
     The all-step test cache (``--cache``, 2020-2021, the 25 Euler steps
     stacked in blocks) holds block 7 of every initial time at every
     step, so no model is run.  The 25 rows of a case are encoded by the
-    SAE (``--sae``); per step and feature the activation is summed over
-    all 512 tokens (``global``) and over the tokens of
-    ``--token-region`` (``region``, by default the TM sector of the
-    swap), and the tokens where the feature fires are counted.
+    SAE (``--sae``); the total activation of feature ``f`` at step
+    ``s`` is its activation summed over all 512 tokens (``global``) or
+    over the tokens of ``--token-region`` (``region``, by default the
+    TM sector of the swap).
 
-Figure, one per token set
-    The blocking cases fill the top row in time order; each matched
-    control sits below its event (one row per control rank), and a slot
-    without a case stays empty.  Rows are features, columns Euler steps
-    1-25.  Every panel shows the same features in the same order: those
-    active in some case at some step (or the ``--top-features`` largest
-    by mean total), sorted by the activation centroid of the mean over
-    the cases, early steps first.  The colour is the activation over
-    the feature's peak in the panel (``--normalise panel``, the shape
-    of its evolution) or over all cases (``shared``, comparable between
-    cases), in ``--levels`` discrete bins drawn without interpolation:
-    0 is white and any positive value takes a colour, so the step where
-    a feature switches on stands out.
+Figure, one per matched event and token set
+    Two columns: the blocking case (Day -L) on the left, its first
+    matched control on the right.  Row ``r`` holds the ``r``-th
+    strongest feature of every step (``--n-ranks`` rows, default 5):
+    one bar per Euler step, 1-25, as high as its total activation, with
+    its feature number written below the step.  A feature keeps one
+    colour in every panel of the figure, so the steps it holds and the
+    rank it moves to are seen at a glance; colours are given in order
+    of first appearance, strongest rank first, and repeat only beyond
+    the ``PALETTE`` (60 colours).  The two panels of a row share the
+    activation axis.  Blocking cases without a control, and controls
+    without a blocking case, are not drawn.
 
 Outputs, in ``data/flow_sae/<cache>/<dict>/feature_evolution/
 blocking_lead<L>[_fixed_noise_seed<n>]/`` (or ``--output``):
@@ -55,21 +55,21 @@ blocking_lead<L>[_fixed_noise_seed<n>]/`` (or ``--output``):
 * ``cases.csv``: initial time, group, event, row and column of every
   case;
 * ``case_feature_by_step.csv``: every active case, step and feature;
-* ``blocking_feature_evolution_<global|region>.png`` and
-  ``feature_order_<global|region>.csv`` (rank, feature, centroid and
-  mean total of every drawn feature), suffixed ``_shared`` and
-  ``_top<N>`` with those options.
+* ``top<N>_features_<global|region>.csv``: the ``N`` strongest
+  features of every case and step, with their total activation;
+* ``top<N>_features_<event>_<global|region>.png``: the figure of each
+  matched event.
 
 Examples
 --------
-Day -1 cases of the onset swap, dictionary m8192 k128::
+Day -1 cases of the onset swap, five strongest features per step::
 
     python -m MyModel.flow_sae.plot_flow_sae_blocking_feature_evolution
 
-Intensities comparable between cases, the 300 strongest features::
+The three strongest only::
 
     python -m MyModel.flow_sae.plot_flow_sae_blocking_feature_evolution \
-        --normalise shared --top-features 300
+        --n-ranks 3
 '''
 
 # System modules
@@ -91,8 +91,6 @@ import pandas as pd
 import torch
 
 matplotlib.use("Agg")
-from matplotlib.cm import ScalarMappable
-from matplotlib.colors import BoundaryNorm, ListedColormap
 from matplotlib.figure import Figure
 
 # Internal modules
@@ -108,12 +106,13 @@ __all__ = [
     "case_indices",
     "collect",
     "encode_case",
-    "feature_order",
-    "level_colormap",
+    "feature_colours",
     "main",
-    "normalise",
-    "plot_cases",
+    "matched_pairs",
+    "plot_pair",
     "select_cases",
+    "top_feature_table",
+    "top_features",
     "write_tables",
 ]
 
@@ -138,33 +137,38 @@ BLOCKING = "blocking"
 NON_BLOCKING = "non_blocking"
 GROUP_COLOURS = {BLOCKING: "#B2182B", NON_BLOCKING: "#2166AC"}
 TOKEN_SETS = ("global", "region")
-NORMALISATIONS = ("panel", "shared")
-NORMALISATION_LABELS = {
-    "panel": "Activation / feature peak in the panel",
-    "shared": "Activation / feature peak over all cases",
-}
-DEFAULT_LEVELS = 8
+DEFAULT_N_RANKS = 5
 DEFAULT_BATCH_SIZE = 5
 DEFAULT_DPI = 300
-# [0, ZERO_EDGE) is the white bin, so any positive activation, however
-# small against the peak, takes a colour.
-ZERO_EDGE = 1.0e-9
-# Sampled from the yellow on: the first bin stands out from the white
-# zero, and the bins step through yellow, orange and red.
-CMAP_NAME = "YlOrRd"
-CMAP_RANGE = (0.25, 1.0)
-STEP_TICKS = (1, 5, 10, 15, 20, 25)
-PANEL_WIDTH_IN = 2.3
-PANEL_HEIGHT_IN = 5.5
-MARGIN_WIDTH_IN = 1.8
-MARGIN_HEIGHT_IN = 1.6
-TITLE_FONT_SIZE = 16
-PANEL_TITLE_FONT_SIZE = 11
-LABEL_FONT_SIZE = 13
-TICK_FONT_SIZE = 9
-EMPTY_COLOUR = "0.45"
+# Feature of a rank beyond the active features of a step.
+NO_FEATURE = -1
+# Bar colours, one per feature: the ten dark tab20 hues, their ten
+# light partners, then tab20b and tab20c.
+PALETTE = tuple(
+    tuple(colour)
+    for colours in (
+        matplotlib.colormaps["tab20"].colors[0::2],
+        matplotlib.colormaps["tab20"].colors[1::2],
+        matplotlib.colormaps["tab20b"].colors,
+        matplotlib.colormaps["tab20c"].colors,
+    )
+    for colour in colours
+)
+NO_FEATURE_COLOUR = "0.8"
+BAR_WIDTH = 0.8
+FIGURE_WIDTH_IN = 16.0
+ROW_HEIGHT_IN = 2.6
+MARGIN_HEIGHT_IN = 1.4
+TITLE_FONT_SIZE = 15
+COLUMN_TITLE_FONT_SIZE = 13
+LABEL_FONT_SIZE = 12
+TICK_FONT_SIZE = 8
+FEATURE_FONT_SIZE = 7
+# The feature numbers start this far below the axis, under the step
+# labels, and read upwards.
+FEATURE_OFFSET_PT = 14.0
+FEATURE_COLOUR = "0.2"
 RESULT_FILE = "case_feature_by_step.npz"
-FIGURE_STEM = "blocking_feature_evolution"
 
 
 # ------------------------------------------------------------------
@@ -178,18 +182,18 @@ def build_parser() -> argparse.ArgumentParser:
     Returns
     -------
     argparse.ArgumentParser
-        Parser with input, case, figure and run options.
+        Parser with input, figure and run options.
 
     Examples
     --------
     >>> args = build_parser().parse_args([])
-    >>> args.lead, args.normalise, args.levels, args.top_features
-    (1, 'panel', 8, 0)
+    >>> args.lead, args.n_ranks
+    (1, 5)
     '''
     parser = argparse.ArgumentParser(
         description=(
-            "Total activation of every flow-SAE feature at each Euler "
-            "step, one panel per blocking and non-blocking case."
+            "Strongest flow-SAE features at each Euler step, blocking "
+            "case beside its matched non-blocking case."
         )
     )
     data = parser.add_argument_group("inputs")
@@ -219,17 +223,8 @@ def build_parser() -> argparse.ArgumentParser:
 
     figure = parser.add_argument_group("figure")
     figure.add_argument(
-        "--normalise", choices=NORMALISATIONS, default="panel",
-        help=("panel (default): each feature over its peak in the "
-              "panel; shared: over its peak in all cases."),
-    )
-    figure.add_argument(
-        "--levels", type=int, default=DEFAULT_LEVELS,
-        help="Coloured bins of the scale, besides the white zero.",
-    )
-    figure.add_argument(
-        "--top-features", type=int, default=0,
-        help="Draw only the N features of largest mean total; 0: all.",
+        "--n-ranks", type=int, default=DEFAULT_N_RANKS,
+        help="Strongest features drawn per step, one row each.",
     )
     figure.add_argument("--dpi", type=int, default=DEFAULT_DPI)
 
@@ -261,9 +256,8 @@ def _validate_args(args: argparse.Namespace) -> None:
     Raises
     ------
     ValueError
-        If the lead lies outside the pre-onset days, fewer than two
-        levels, a batch below one row, a negative number of features
-        or a dpi below 1 is asked for.
+        If the lead lies outside the pre-onset days, or fewer than one
+        rank, a batch below one row or a dpi below 1 is asked for.
 
     Examples
     --------
@@ -273,12 +267,10 @@ def _validate_args(args: argparse.Namespace) -> None:
     checks = (
         (1 <= int(args.lead) <= last_lead,
          f"--lead must lie in 1-{last_lead}, got {args.lead}."),
-        (int(args.levels) >= 2,
-         f"--levels must be at least 2, got {args.levels}."),
+        (int(args.n_ranks) >= 1,
+         f"--n-ranks must be at least 1, got {args.n_ranks}."),
         (int(args.batch_size) >= 1,
          f"--batch-size must be at least 1, got {args.batch_size}."),
-        (int(args.top_features) >= 0,
-         f"--top-features must be at least 0, got {args.top_features}."),
         (int(args.dpi) >= 1,
          f"--dpi must be at least 1, got {args.dpi}."),
     )
@@ -372,6 +364,54 @@ def select_cases(
     cases["row"] = cases["control_rank"].astype(np.int64)
     cases["init_time"] = cases["init_date"] + pd.Timedelta(hours=INIT_HOUR)
     return cases.sort_values(["row", "column"]).reset_index(drop=True)
+
+
+def matched_pairs(cases: object) -> list[tuple[int, int]]:
+    r'''
+    Blocking cases with a matched control, and their first control.
+
+    Parameters
+    ----------
+    cases : object
+        Output of ``select_cases`` or of ``collect``: anything holding
+        ``group``, ``event_id`` and ``control_rank`` by case.
+
+    Returns
+    -------
+    list[tuple[int, int]]
+        Index of the blocking case and of its rank-1 control, in the
+        order of the cases.
+
+    Raises
+    ------
+    ValueError
+        If no blocking case has a matched control.
+
+    Examples
+    --------
+    >>> matched_pairs({
+    ...     "group": np.array(["blocking", "blocking", "non_blocking"]),
+    ...     "event_id": np.array(["E1", "E2", "E2"]),
+    ...     "control_rank": np.array([0, 0, 1]),
+    ... })
+    [(1, 2)]
+    '''
+    groups = np.asarray(cases["group"]).astype(str)
+    events = np.asarray(cases["event_id"]).astype(str)
+    ranks = np.asarray(cases["control_rank"], dtype=np.int64)
+    pairs = []
+    for case in np.flatnonzero(groups == BLOCKING):
+        match = np.flatnonzero(
+            (groups == NON_BLOCKING) & (events == events[case])
+            & (ranks == 1)
+        )
+        if match.size:
+            pairs.append((int(case), int(match[0])))
+    if not pairs:
+        raise ValueError(
+            "No blocking case has a matched non-blocking case."
+        )
+    return pairs
 
 
 def _init_times(cases: pd.DataFrame) -> np.ndarray:
@@ -486,8 +526,7 @@ def encode_case(
     Raises
     ------
     ValueError
-        If a code is negative or not finite: the white zero of the
-        colour scale needs non-negative activations.
+        If a code is negative or not finite: TopK codes never are.
 
     Examples
     --------
@@ -745,172 +784,147 @@ def collect(
 
 
 # ------------------------------------------------------------------
-# Feature order and colours
+# Strongest features
 # ------------------------------------------------------------------
 
-def feature_order(
-        sums: np.ndarray,
-        steps: np.ndarray,
-        top: int = 0,
-) -> pd.DataFrame:
+def _check_token_set(token_set: str) -> None:
     r'''
-    Features drawn, ordered by the activation centroid over the steps.
-
-    The centroid is that of the mean over the cases, so every panel
-    shares one order; ties keep the feature order.
+    Require a token set whose sums are collected.
 
     Parameters
     ----------
-    sums : np.ndarray
-        Activation sums ``(case, step, feature)``.
-    steps : np.ndarray
-        Euler step of every step column.
-    top : int, optional, default = 0
-        Keep the ``top`` features of largest mean total; 0 keeps every
-        active feature.
-
-    Returns
-    -------
-    pd.DataFrame
-        ``rank`` (from 1), ``feature``, ``centroid_step`` and
-        ``mean_total`` (case mean summed over the steps).
+    token_set : str
+        Name of the set.
 
     Raises
     ------
     ValueError
-        If no feature is active in any case and step.
+        If it is not one of ``TOKEN_SETS``.
 
     Examples
     --------
-    >>> sums = np.zeros((1, 3, 3))
-    >>> sums[0, 2, 0], sums[0, 0, 2] = 1.0, 2.0
-    >>> feature_order(sums, np.arange(1, 4))["feature"].tolist()
-    [2, 0]
+    >>> _check_token_set("region")
     '''
-    mean = np.asarray(sums, dtype=np.float64).mean(axis=0)
-    total = mean.sum(axis=0)
-    active = np.flatnonzero(total > 0)
-    if not active.size:
-        raise ValueError("No feature is active in any case and step.")
-    if 0 < int(top) < active.size:
-        strongest = np.argsort(-total[active], kind="stable")[:int(top)]
-        active = np.sort(active[strongest])
-    steps = np.asarray(steps, dtype=np.float64)
-    centroid = steps @ mean[:, active] / total[active]
-    order = np.lexsort((active, centroid))
-    return pd.DataFrame({
-        "rank": np.arange(1, order.size + 1),
-        "feature": active[order],
-        "centroid_step": centroid[order],
-        "mean_total": total[active][order],
-    })
+    if token_set not in TOKEN_SETS:
+        raise ValueError(
+            f"Unknown token set {token_set!r}; choose one of "
+            f"{', '.join(TOKEN_SETS)}."
+        )
 
 
-def normalise(
+def top_features(
         sums: np.ndarray,
-        features: np.ndarray,
-        mode: str = "panel",
-) -> np.ndarray:
+        n_ranks: int = DEFAULT_N_RANKS,
+) -> tuple[np.ndarray, np.ndarray]:
     r'''
-    Scale the drawn features by their peak, per panel or over all.
+    Strongest features of every step, by total activation.
 
     Parameters
     ----------
     sums : np.ndarray
-        Activation sums ``(case, step, feature)``.
-    features : np.ndarray
-        Features drawn, in the order of the rows.
-    mode : {"panel", "shared"}, optional, default = "panel"
-        Peak of the feature in each case, or over all cases.
+        Total activations ``(..., step, feature)``.
+    n_ranks : int, optional, default = 5
+        Features kept per step.
+
+    Returns
+    -------
+    tuple[np.ndarray, np.ndarray]
+        Feature numbers and their totals, ``(..., step, rank)``, rank 0
+        the strongest; equal totals keep the lower number first.  A
+        rank beyond the active features of a step holds
+        ``NO_FEATURE`` and 0.
+
+    Raises
+    ------
+    ValueError
+        If ``n_ranks`` is below 1 or above the number of features.
+
+    Examples
+    --------
+    >>> features, values = top_features(np.array([[1.0, 3.0, 0.0]]), 3)
+    >>> features.tolist(), values.tolist()
+    ([[1, 0, -1]], [[3.0, 1.0, 0.0]])
+    '''
+    sums = np.asarray(sums, dtype=np.float64)
+    n_features = int(sums.shape[-1])
+    if not 1 <= int(n_ranks) <= n_features:
+        raise ValueError(
+            f"n_ranks must lie in 1-{n_features}, got {n_ranks}."
+        )
+    order = np.argsort(-sums, axis=-1, kind="stable")[..., :int(n_ranks)]
+    values = np.take_along_axis(sums, order, axis=-1)
+    return np.where(values > 0, order, NO_FEATURE), values
+
+
+def _time_labels(data: dict) -> np.ndarray:
+    r'''
+    Return the initial times of the cases as text.
+
+    Parameters
+    ----------
+    data : dict
+        Output of ``collect``.
 
     Returns
     -------
     np.ndarray
-        Fractions of the peak in [0, 1], ``(case, feature, step)``; a
-        feature silent in a case (``panel``) or everywhere is 0.
+        ``YYYY-MM-DD HH:MM`` of every case.
+
+    Examples
+    --------
+    >>> _time_labels({"init_time": np.array(
+    ...     ["2020-01-17T00"], dtype="datetime64[h]")}).tolist()
+    ['2020-01-17 00:00']
+    '''
+    times = np.asarray(data["init_time"]).astype("datetime64[s]")
+    return np.asarray(pd.DatetimeIndex(times).strftime("%Y-%m-%d %H:%M"))
+
+
+def top_feature_table(
+        data: dict,
+        token_set: str = "global",
+        n_ranks: int = DEFAULT_N_RANKS,
+) -> pd.DataFrame:
+    r'''
+    The strongest features of every case and step, as a table.
+
+    Parameters
+    ----------
+    data : dict
+        Output of ``collect``.
+    token_set : {"global", "region"}, optional, default = "global"
+        Token set whose sums are ranked.
+    n_ranks : int, optional, default = 5
+        Features kept per step.
+
+    Returns
+    -------
+    pd.DataFrame
+        ``init_time``, ``group``, ``event_id``, ``euler_step``,
+        ``rank`` (from 1), ``feature`` and ``total_activation``, by
+        case, step and rank.
 
     Raises
     ------
     ValueError
-        If the mode is unknown.
+        If the token set is unknown, or as ``top_features``.
 
     Examples
     --------
-    >>> sums = np.array([[[1.0], [2.0]], [[4.0], [0.0]]])
-    >>> normalise(sums, np.array([0]))[:, 0].tolist()
-    [[0.5, 1.0], [1.0, 0.0]]
-    >>> normalise(sums, np.array([0]), "shared")[:, 0].tolist()
-    [[0.25, 0.5], [1.0, 0.0]]
+    >>> table = top_feature_table(data, "region", 3)  # doctest: +SKIP
     '''
-    if mode not in NORMALISATIONS:
-        raise ValueError(
-            f"Unknown normalisation {mode!r}; choose one of "
-            f"{', '.join(NORMALISATIONS)}."
-        )
-    values = np.asarray(sums, dtype=np.float64)[:, :, np.asarray(features)]
-    values = values.transpose(0, 2, 1)
-    axis = 2 if mode == "panel" else (0, 2)
-    peak = values.max(axis=axis, keepdims=True)
-    return np.divide(
-        values, peak, out=np.zeros_like(values), where=peak > 0,
-    )
-
-
-def level_colormap(
-        levels: int = DEFAULT_LEVELS,
-) -> tuple[ListedColormap, BoundaryNorm, np.ndarray]:
-    r'''
-    Stepped colour scale with a white zero.
-
-    Parameters
-    ----------
-    levels : int, optional, default = 8
-        Coloured bins of equal width over (0, 1].
-
-    Returns
-    -------
-    tuple[ListedColormap, BoundaryNorm, np.ndarray]
-        White and ``levels`` colours of ``CMAP_NAME`` over
-        ``CMAP_RANGE``; the norm of the bins ``[0, ZERO_EDGE)``,
-        ``[ZERO_EDGE, 1 / levels)``, ... up to 1; and those bounds.
-
-    Examples
-    --------
-    >>> cmap, norm, bounds = level_colormap(4)
-    >>> int(norm(0.0)), int(norm(1.0e-6)), int(norm(1.0))
-    (0, 1, 4)
-    '''
-    shades = matplotlib.colormaps[CMAP_NAME](
-        np.linspace(*CMAP_RANGE, int(levels))
-    )
-    cmap = ListedColormap(np.vstack([[1.0, 1.0, 1.0, 1.0], shades]))
-    bounds = np.concatenate([
-        [0.0, ZERO_EDGE], np.arange(1, int(levels) + 1) / int(levels),
-    ])
-    norm = BoundaryNorm(bounds, cmap.N, clip=True)
-    return cmap, norm, bounds
-
-
-def _level_labels(bounds: np.ndarray) -> list[str]:
-    r'''
-    Label the bounds of the colour bar.
-
-    Parameters
-    ----------
-    bounds : np.ndarray
-        Bounds of ``level_colormap``.
-
-    Returns
-    -------
-    list[str]
-        ``0``, ``>0`` for the white edge, then every bound.
-
-    Examples
-    --------
-    >>> _level_labels(level_colormap(2)[2])
-    ['0', '>0', '0.5', '1']
-    '''
-    return ["0", ">0"] + [f"{value:g}" for value in bounds[2:]]
+    _check_token_set(token_set)
+    features, values = top_features(data[f"sum_{token_set}"], n_ranks)
+    case, step, rank = np.indices(features.shape).reshape(3, -1)
+    return pd.DataFrame({
+        "init_time": _time_labels(data)[case],
+        "group": np.asarray(data["group"])[case],
+        "event_id": np.asarray(data["event_id"])[case],
+        "euler_step": np.asarray(data["euler_step"])[step],
+        "rank": rank + 1,
+        "feature": features.ravel(),
+        "total_activation": values.ravel(),
+    })
 
 
 # ------------------------------------------------------------------
@@ -939,43 +953,6 @@ def _timestamp(value: object) -> pd.Timestamp:
     return pd.Timestamp(np.datetime64(value, "s"))
 
 
-def _panel_title(
-        group: str,
-        event_id: str,
-        init_time: object,
-        lead: int,
-) -> str:
-    r'''
-    Title of one case's panel.
-
-    Parameters
-    ----------
-    group : str
-        ``blocking`` or ``non_blocking``.
-    event_id : str
-        Event of the case, or the event it is matched to.
-    init_time : object
-        Initial time.
-    lead : int
-        Onset lead L.
-
-    Returns
-    -------
-    str
-        Two-line title.
-
-    Examples
-    --------
-    >>> _panel_title("blocking", "E20200118",
-    ...              np.datetime64("2020-01-17T00", "h"), 1)
-    'Blocking E20200118\nDay −1: 2020-01-17 00 UTC'
-    '''
-    when = f"{_timestamp(init_time):%Y-%m-%d %H} UTC"
-    if group == BLOCKING:
-        return f"Blocking {event_id}\nDay −{int(lead)}: {when}"
-    return f"Non-blocking {when}\nmatched to {event_id}"
-
-
 def _region_text(data: dict, token_set: str) -> str:
     r'''
     Describe the tokens of a set.
@@ -995,10 +972,10 @@ def _region_text(data: dict, token_set: str) -> str:
     Examples
     --------
     >>> _region_text({"n_tokens_global": 512}, "global")
-    'All 512 tokens'
+    'all 512 tokens'
     '''
     if token_set == "global":
-        return f"All {int(data['n_tokens_global'])} tokens"
+        return f"all {int(data['n_tokens_global'])} tokens"
     lon_min, lon_max, lat_min, lat_max = (
         float(value) for value in data["token_region"]
     )
@@ -1008,18 +985,52 @@ def _region_text(data: dict, token_set: str) -> str:
     )
 
 
-def _figure_title(data: dict, token_set: str, n_features: int) -> str:
+def _column_title(data: dict, case: int) -> str:
     r'''
-    Title of one token set's figure.
+    Title of a case's column.
 
     Parameters
     ----------
     data : dict
         Output of ``collect``.
+    case : int
+        Case index.
+
+    Returns
+    -------
+    str
+        Group and initial time of the case.
+
+    Examples
+    --------
+    >>> _column_title(data, 0)  # doctest: +SKIP
+    'Blocking, Day −1: 2020-01-17 00 UTC'
+    '''
+    when = f"{_timestamp(data['init_time'][case]):%Y-%m-%d %H} UTC"
+    if str(data["group"][case]) == BLOCKING:
+        return f"Blocking, Day −{int(data['lead'])}: {when}"
+    return f"Matched non-blocking: {when}"
+
+
+def _pair_title(
+        data: dict,
+        blocking: int,
+        token_set: str,
+        n_ranks: int,
+) -> str:
+    r'''
+    Title of one event's figure.
+
+    Parameters
+    ----------
+    data : dict
+        Output of ``collect``.
+    blocking : int
+        Index of the blocking case.
     token_set : {"global", "region"}
         Token set drawn.
-    n_features : int
-        Features drawn.
+    n_ranks : int
+        Features drawn per step.
 
     Returns
     -------
@@ -1028,122 +1039,181 @@ def _figure_title(data: dict, token_set: str, n_features: int) -> str:
 
     Examples
     --------
-    >>> _figure_title(data, "global", 3000)  # doctest: +SKIP
+    >>> _pair_title(data, 0, "global", 5)  # doctest: +SKIP
     '''
     title = (
-        f"Flow SAE · layer {LAYER_INDEX} · m={int(data['n_dict'])}, "
-        f"k={int(data['k'])} · total activation by Euler step, "
-        f"forecasts from {INIT_HOUR:02d} UTC\n"
-        f"{_region_text(data, token_set)} · {int(n_features)} features"
+        f"{data['event_id'][blocking]} · {int(n_ranks)} strongest "
+        f"flow-SAE features at each Euler step (layer {LAYER_INDEX}, "
+        f"m={int(data['n_dict'])}, k={int(data['k'])})\n"
+        f"Total activation over {_region_text(data, token_set)}"
     )
     if bool(data["fixed_noise"]):
         title += f" · fixed initial noise, seed {int(data['noise_seed'])}"
     return title
 
 
-def plot_cases(
-        data: dict,
-        token_set: str = "global",
-        mode: str = "panel",
-        levels: int = DEFAULT_LEVELS,
-        top: int = 0,
-) -> tuple[Figure, pd.DataFrame]:
+def _label_features(
+        ax: object,
+        steps: np.ndarray,
+        features: np.ndarray,
+) -> None:
     r'''
-    One panel of features by Euler step per case.
+    Write the feature number of every step below the axis.
+
+    Parameters
+    ----------
+    ax : matplotlib.axes.Axes
+        Panel of one rank.
+    steps : np.ndarray
+        Euler steps.
+    features : np.ndarray
+        Feature of the rank at each step, ``NO_FEATURE`` for none.
+
+    Returns
+    -------
+    None
+
+    Examples
+    --------
+    >>> _label_features(ax, np.arange(1, 26), features)  # doctest: +SKIP
+    '''
+    for step, feature in zip(steps, features):
+        ax.annotate(
+            "–" if int(feature) == NO_FEATURE else str(int(feature)),
+            xy=(float(step), 0.0), xycoords=("data", "axes fraction"),
+            xytext=(0.0, -FEATURE_OFFSET_PT), textcoords="offset points",
+            rotation=90, ha="center", va="top",
+            fontsize=FEATURE_FONT_SIZE, color=FEATURE_COLOUR,
+            annotation_clip=False, clip_on=False,
+        )
+
+
+def feature_colours(features: np.ndarray) -> dict[int, tuple]:
+    r'''
+    Colour of every feature drawn, in order of first appearance.
+
+    Parameters
+    ----------
+    features : np.ndarray
+        Features in the order they should claim colours, any shape
+        (read flattened); ``NO_FEATURE`` is skipped.
+
+    Returns
+    -------
+    dict[int, tuple]
+        RGB colour of ``PALETTE`` by feature; beyond its length the
+        colours repeat, with a warning.
+
+    Examples
+    --------
+    >>> colours = feature_colours(np.array([7, 3, 7, -1]))
+    >>> list(colours), colours[7] == PALETTE[0]
+    ([7, 3], True)
+    '''
+    order = [
+        int(feature) for feature in pd.unique(np.asarray(features).ravel())
+        if int(feature) != NO_FEATURE
+    ]
+    if len(order) > len(PALETTE):
+        print(f"Warning: {len(order)} features share {len(PALETTE)} "
+              "colours; some colours repeat.")
+    return {
+        feature: PALETTE[number % len(PALETTE)]
+        for number, feature in enumerate(order)
+    }
+
+
+def plot_pair(
+        data: dict,
+        blocking: int,
+        control: int,
+        token_set: str = "global",
+        n_ranks: int = DEFAULT_N_RANKS,
+) -> Figure:
+    r'''
+    Strongest features by step, blocking case beside its control.
 
     Parameters
     ----------
     data : dict
         Output of ``collect``.
+    blocking : int
+        Index of the blocking case, drawn on the left.
+    control : int
+        Index of its matched control, drawn on the right.
     token_set : {"global", "region"}, optional, default = "global"
-        Token set whose sums are drawn.
-    mode : {"panel", "shared"}, optional, default = "panel"
-        Normalisation of ``normalise``.
-    levels : int, optional, default = 8
-        Coloured bins of ``level_colormap``.
-    top : int, optional, default = 0
-        Features of ``feature_order``; 0 draws every active one.
+        Token set whose sums are ranked.
+    n_ranks : int, optional, default = 5
+        Rows, from the strongest feature down.
 
     Returns
     -------
-    tuple[Figure, pd.DataFrame]
-        The figure, and the order of its feature rows.
+    Figure
+        ``n_ranks`` x 2 panels of bars, one colour per feature over
+        the whole figure (``feature_colours``, strongest rank first,
+        then blocking before control, then step); the panels of a row
+        share their activation axis.
 
     Raises
     ------
     ValueError
-        If the token set or normalisation is unknown, or no feature is
-        active.
+        If the token set is unknown, or as ``top_features``.
 
     Examples
     --------
-    >>> figure, order = plot_cases(data, "region")  # doctest: +SKIP
+    >>> figure = plot_pair(data, 1, 9, "region")  # doctest: +SKIP
     '''
-    if token_set not in TOKEN_SETS:
-        raise ValueError(
-            f"Unknown token set {token_set!r}; choose one of "
-            f"{', '.join(TOKEN_SETS)}."
-        )
+    _check_token_set(token_set)
+    n_ranks = int(n_ranks)
     steps = np.asarray(data["euler_step"])
     sums = np.asarray(data[f"sum_{token_set}"], dtype=np.float64)
-    order = feature_order(sums, steps, top)
-    values = normalise(sums, order["feature"].to_numpy(), mode)
-    rows = np.asarray(data["row"], dtype=np.int64)
-    columns = np.asarray(data["column"], dtype=np.int64)
-    n_rows, n_columns = int(rows.max()) + 1, int(columns.max()) + 1
-    cmap, norm, bounds = level_colormap(levels)
+    cases = (blocking, control)
+    ranked = [top_features(sums[case], n_ranks) for case in cases]
+    colours = feature_colours(
+        np.stack([features for features, _ in ranked]).transpose(2, 0, 1)
+    )
     figure = Figure(
-        figsize=(PANEL_WIDTH_IN * n_columns + MARGIN_WIDTH_IN,
-                 PANEL_HEIGHT_IN * n_rows + MARGIN_HEIGHT_IN),
+        figsize=(FIGURE_WIDTH_IN,
+                 ROW_HEIGHT_IN * n_ranks + MARGIN_HEIGHT_IN),
         layout="constrained",
     )
-    axes = figure.subplots(n_rows, n_columns, squeeze=False, sharey=True)
-    slots = {
-        (int(row), int(column)): case
-        for case, (row, column) in enumerate(zip(rows, columns))
-    }
-    extent = (steps[0] - 0.5, steps[-1] + 0.5, len(order) + 0.5, 0.5)
-    for (row, column), ax in np.ndenumerate(axes):
-        case = slots.get((row, column))
-        if case is None:
-            ax.set_axis_off()
-            ax.text(
-                0.5, 0.5,
-                "No blocking case" if row == 0
-                else "No matched\nnon-blocking case",
-                ha="center", va="center", transform=ax.transAxes,
-                color=EMPTY_COLOUR, fontsize=PANEL_TITLE_FONT_SIZE,
+    axes = figure.subplots(n_ranks, 2, squeeze=False, sharey="row")
+    for column, (case, (features, values)) in enumerate(
+            zip(cases, ranked)):
+        axes[0, column].set_title(
+            _column_title(data, case),
+            color=GROUP_COLOURS[str(data["group"][case])],
+            fontsize=COLUMN_TITLE_FONT_SIZE,
+        )
+        for rank in range(n_ranks):
+            ax = axes[rank, column]
+            ax.bar(
+                steps, values[:, rank], width=BAR_WIDTH,
+                color=[
+                    colours.get(int(feature), NO_FEATURE_COLOUR)
+                    for feature in features[:, rank]
+                ],
+                edgecolor="none",
             )
-            continue
-        # No interpolation: the bins stay sharp at the switch-on step.
-        ax.imshow(
-            values[case], extent=extent, aspect="auto", cmap=cmap,
-            norm=norm, interpolation="nearest",
+            _label_features(ax, steps, features[:, rank])
+            ax.set_xticks(steps)
+            ax.set_xlim(steps[0] - 0.6, steps[-1] + 0.6)
+            ax.tick_params(labelsize=TICK_FONT_SIZE)
+            ax.set_axisbelow(True)
+            ax.grid(axis="y", alpha=0.25, linewidth=0.6)
+    for rank in range(n_ranks):
+        axes[rank, 0].set_ylabel(
+            f"Rank {rank + 1}\ntotal activation", fontsize=LABEL_FONT_SIZE,
         )
-        group = str(data["group"][case])
-        ax.set_title(
-            _panel_title(group, str(data["event_id"][case]),
-                         data["init_time"][case], int(data["lead"])),
-            color=GROUP_COLOURS[group], fontsize=PANEL_TITLE_FONT_SIZE,
-        )
-        ax.set_xticks(STEP_TICKS)
-        ax.tick_params(labelsize=TICK_FONT_SIZE)
-    bar = figure.colorbar(
-        ScalarMappable(norm=norm, cmap=cmap), ax=axes, shrink=0.6,
-        spacing="uniform", pad=0.015,
-    )
-    bar.set_ticks(bounds, labels=_level_labels(bounds))
-    bar.set_label(NORMALISATION_LABELS[mode], fontsize=LABEL_FONT_SIZE)
-    figure.supxlabel("Euler step", fontsize=LABEL_FONT_SIZE)
-    figure.supylabel(
-        "Feature, ordered by activation centroid (early to late steps)",
+    figure.supxlabel(
+        "Euler step, with the feature number below each step",
         fontsize=LABEL_FONT_SIZE,
     )
     figure.suptitle(
-        _figure_title(data, token_set, len(order)),
+        _pair_title(data, blocking, token_set, n_ranks),
         fontsize=TITLE_FONT_SIZE,
     )
-    return figure, order
+    return figure
 
 
 def write_tables(out: Path, data: dict) -> None:
@@ -1165,8 +1235,7 @@ def write_tables(out: Path, data: dict) -> None:
     --------
     >>> write_tables(Path("out"), data)  # doctest: +SKIP
     '''
-    times = np.asarray(data["init_time"]).astype("datetime64[s]")
-    labels = np.asarray(pd.DatetimeIndex(times).strftime("%Y-%m-%d %H:%M"))
+    labels = _time_labels(data)
     pd.DataFrame({
         "init_time": labels,
         "group": data["group"],
@@ -1193,7 +1262,7 @@ def write_tables(out: Path, data: dict) -> None:
 
 def main(argv: list[str] | None = None) -> Path:
     r'''
-    Select the cases, encode their steps and draw both token sets.
+    Select the cases, encode their steps and draw the matched events.
 
     Parameters
     ----------
@@ -1208,34 +1277,34 @@ def main(argv: list[str] | None = None) -> Path:
     Raises
     ------
     ValueError
-        If a setting is invalid, or as ``select_cases``, ``collect``
-        and ``plot_cases``.
+        If a setting is invalid, no blocking case has a matched
+        control, or as ``select_cases`` and ``collect``.
 
     Examples
     --------
-    >>> main(["--normalise", "shared"])  # doctest: +SKIP
+    >>> main(["--n-ranks", "3"])  # doctest: +SKIP
     '''
     args = build_parser().parse_args(argv)
     _validate_args(args)
     cases = select_cases(args.lifecycle_dir, args.lead, args.min_event_length)
+    # Checked before encoding; the saved cases keep this order.
+    pairs = matched_pairs(cases)
     out, data = collect(args, cases)
     write_tables(out, data)
-    suffix = "" if args.normalise == "panel" else f"_{args.normalise}"
-    if args.top_features:
-        suffix += f"_top{int(args.top_features)}"
+    stem = f"top{int(args.n_ranks)}_features"
     for token_set in TOKEN_SETS:
-        figure, order = plot_cases(
-            data, token_set, args.normalise, args.levels, args.top_features,
+        top_feature_table(data, token_set, args.n_ranks).to_csv(
+            out / f"{stem}_{token_set}.csv", index=False,
         )
-        path = out / f"{FIGURE_STEM}_{token_set}{suffix}.png"
-        figure.savefig(path, dpi=args.dpi)
-        order.to_csv(
-            out / f"feature_order_{token_set}{suffix}.csv", index=False,
-        )
-        print(f"Wrote {path}")
-    groups = pd.Series(np.asarray(data["group"])).value_counts()
-    print(f"{int(groups.get(BLOCKING, 0))} blocking and "
-          f"{int(groups.get(NON_BLOCKING, 0))} non-blocking cases in {out}")
+        for blocking, control in pairs:
+            figure = plot_pair(
+                data, blocking, control, token_set, args.n_ranks,
+            )
+            event = str(data["event_id"][blocking])
+            path = out / f"{stem}_{event}_{token_set}.png"
+            figure.savefig(path, dpi=args.dpi)
+            print(f"Wrote {path}")
+    print(f"{len(pairs)} blocking events with a matched control in {out}")
     return out
 
 

@@ -1,0 +1,7 @@
+defaults:
+  - geoarches_det
+  - _self_
+
+_target_: MyModel.modules.geoarches_det_swin_module.GeoArchesDetSwinTrainModule
+use_time_cond: false
+use_prev: false
