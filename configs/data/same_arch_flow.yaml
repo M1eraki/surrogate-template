@@ -1,6 +1,6 @@
 _target_: MyModel.data.TrainDataModule
 
-data_path: /net/libre/camelot/chaopeng.ji/data/more_level_val_data
+data_path: /lustre/fswork/projects/rech/jwo/ukv19eg/data/more_level_data
 train_path: ${.data_path}/wb2_train_same_arch_64_32.zarr
 val_path: ${.data_path}/wb2_val_same_arch_64_32.zarr
 test_path: ${.data_path}/wb2_test_same_arch_64_32.zarr

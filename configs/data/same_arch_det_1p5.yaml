@@ -1,6 +1,6 @@
 _target_: MyModel.data.TrainDataModule
 
-data_path: /net/libre/camelot/chaopeng.ji/data/more_level_val_data
+data_path: /lustre/fswork/projects/rech/jwo/ukv19eg/data/more_level_data
 # Time-rechunked copies made by scripts/rechunk_zarr_time.py. The
 # original stores (without _t1) also work but read about 50x more
 # data per sample.
