@@ -91,11 +91,11 @@ and scientific data products; the migration must not delete that directory.
 If you use this template, please cite:
 
 ```bibtex
-@software{MyModel,
-  author =Anonymous,
-  title =CoolSurrogateProject,
-  year = 2026,
-  url = {<your-repo-url>}
+@software{Ji2026XuanJi,
+  author = {Ji, Chaopeng},
+  title  = {CoolSurrogateProject},
+  year   = {2026},
+  url    = {https://github.com/M1eraki/surrogate-template}
 }
 ```
 
@@ -114,7 +114,9 @@ Contributions are welcome! Please:
 
 ## Contact
 
-Anonymous - anonymous@example.com
+## Contact
+
+Chaopeng Ji - [chaopeng.ji@enpc.fr]
 
 ## Acknowledgments
 
