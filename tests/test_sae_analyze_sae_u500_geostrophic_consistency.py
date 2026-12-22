@@ -157,6 +157,8 @@ class TestGeostrophicConsistencyFunctional:
                      geo.FIGURE_NAMES["scatter"],
                      geo.FIGURE_NAMES["series"]):
             assert (output / name).is_file()
+        scatter = output / geo.FIGURE_NAMES["scatter"]
+        assert scatter.with_suffix(".pdf").is_file()
         case = output / "2021-06-30"
         for name in (geo.FIGURE_NAMES["southern"],
                      geo.FIGURE_NAMES["northern"],
@@ -195,6 +197,26 @@ class TestGeostrophicConsistencyFunctional:
                           "--dpi", "30", "--map-days", "1", "--replot"])
 
         np.testing.assert_allclose(again["pearson_r"], first["pearson_r"])
+
+    def test_scatter_of_blocking_runs_is_titled_by_initialization(
+            self,
+            tmp_path: pathlib.Path,
+            monkeypatch: pytest.MonkeyPatch,
+    ) -> None:
+        r'''fig4 of a blocking run is titled Blocking initialization.'''
+        titles = []
+        draw = geo.plot_scatter
+
+        def _record(*args: object) -> object:
+            titles.append(args[4])
+            return draw(*args)
+
+        monkeypatch.setattr(geo, "plot_scatter", _record)
+
+        table = _main(tmp_path, monkeypatch)
+
+        assert titles == ["Blocking initialization"]
+        assert set(table["experiment"]) == {"Blocking suppression"}
 
 
 # -----------------------------------------------------------
@@ -331,6 +353,30 @@ class TestGeostrophicConsistencyUnittest:
         assert len(lines) == 2
         assert lines[1].startswith("γ = 0.1 northern (GHGN)")
         assert lines[0].count("r by lead") == 1
+
+    def test_plot_scatter_writes_png_and_vector_pdf(
+            self,
+            tmp_path: pathlib.Path,
+    ) -> None:
+        r'''The scatter is saved as PNG and as a PDF of TrueType text.'''
+        data, _ = _make_data()
+        path = tmp_path / geo.FIGURE_NAMES["scatter"]
+
+        figure = geo.plot_scatter(data, {STEERED: "γ = 0.1"}, "tm",
+                                  (0.0, 60.0), "Blocking suppression",
+                                  path, dpi=30)
+
+        pdf = path.with_suffix(".pdf").read_bytes()
+        axis = figure.axes[0]
+        geo.plt.close(figure)
+        assert path.is_file()
+        assert pdf.startswith(b"%PDF")
+        assert b"/FontFile2" in pdf
+        assert b"/Type3" not in pdf
+        assert axis.xaxis.label.get_fontsize() == pytest.approx(
+            geo.SCATTER_FONTS["label"])
+        assert axis.get_xlabel() == (f"ΔGHGS from Z500\n"
+                                     f"[{geo.GRADIENT_UNITS}]")
 
 
 # -----------------------------------------------------------

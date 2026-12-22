@@ -1,0 +1,31 @@
+_target_: MyModel.networks.same_arch_swin.SameArchSwin
+
+level_variable_indices: [0, 1, 2, 3, 4, 5]
+surface_variable_indices: [6, 7, 8, 9]
+level_count: 13
+
+# Data grid with both poles as (longitude, latitude). Latitude runs
+# south to north from -90; the input pipeline drops that pole row and works
+# on 240 x 120. With coord_source_path null the equiangular default
+# grid is used, which matches the WB2 1.5 degree stores exactly.
+raw_grid_shape: [240, 121]
+coord_source_path: null
+pole_index: 0
+expected_pole_lat: -90.0
+
+# All blocks operate on 120 x 60 tokens at 3 degree spacing.
+n_features: 512
+n_heads: 8
+depth: 16
+window_size: [12, 12]
+shift_size: [6, 6]
+mult: 2
+rope_max_l: 26
+rope_alpha: 0.025
+
+use_time: false
+n_embedding: 256
+wave_length: 0.1
+
+head_hidden_channels: 256
+use_checkpoint: false

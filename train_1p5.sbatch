@@ -12,6 +12,7 @@
 #SBATCH --account=jwo@h100
 
 # Run from the checkout root. Usage:
+#   MODEL=swin sbatch train_1p5.sbatch smoke  # or MODEL=samearch, MODEL=geoarches
 #   sbatch train_1p5.sbatch smoke|train
 #   sbatch --ntasks-per-node=1 --gres=gpu:1 train_1p5.sbatch forecast
 #   bash train_1p5.sbatch a100 train [Hydra overrides...]  # 8 GPUs
@@ -96,11 +97,15 @@ case "$model" in
         experiment=same_arch_swin_unet_1p5
         extra=("network.use_checkpoint=${CHECKPOINT_BLOCKS:-false}")
         ;;
+    swin)
+        experiment=same_arch_swin_1p5
+        extra=("network.use_checkpoint=${CHECKPOINT_BLOCKS:-true}")
+        ;;
     geoarches)
         experiment=geoarches_det_swin_1p5
         extra=("network.gradient_checkpointing=${CHECKPOINT_BLOCKS:-true}")
         ;;
-    *) echo "MODEL must be samearch or geoarches" >&2; exit 2 ;;
+    *) echo "MODEL must be samearch, swin or geoarches" >&2; exit 2 ;;
 esac
 name=${EXP_NAME:-${model}_1p5_4c17ea1_001}
 if [[ "$mode" == smoke ]]; then
@@ -211,7 +216,9 @@ from scipy.special import sph_harm_y
 import flow_core, flow_train, MyModel.data
 from MyModel.networks.same_arch_swin_unet import SameArchSwinUNet
 from MyModel.modules.pole_cropped_train_module import PoleCroppedSameArchTrainModule
-if sys.argv[1] == "geoarches":
+if sys.argv[1] == "swin":
+    from MyModel.networks.same_arch_swin import SameArchSwin
+elif sys.argv[1] == "geoarches":
     import axial_attention
     from MyModel.networks.geoarches_det_swin_network import GeoArchesDetSwinNetwork
 print("Torch", torch.__version__, "CUDA build", torch.version.cuda)
