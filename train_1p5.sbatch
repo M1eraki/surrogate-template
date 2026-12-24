@@ -17,12 +17,60 @@
 #   sbatch --ntasks-per-node=1 --gres=gpu:1 train_1p5.sbatch forecast
 #   bash train_1p5.sbatch a100 train [Hydra overrides...]  # 8 GPUs
 #   bash train_1p5.sbatch a100 forecast                    # 1 GPU
+#   bash train_1p5.sbatch probe-requeue                   # H100, one restart only
+#   H100_NODES=2 bash train_1p5.sbatch requeue [Hydra overrides...]
+#   bash train_1p5.sbatch a100 requeue [Hydra overrides...]
 # "bash train_1p5.sbatch check" uses the currently activated Python.
 # Outputs below OUT_DIR:
 #   models/<EXP_NAME>/          checkpoints and hydra config (smoke, train)
 #   wandb/                      offline wandb runs (smoke, train)
 #   forecasts/<FORECAST_NAME>/  forecast.zarr and hydra config (forecast)
 set -eo pipefail
+# Only opt-in training and the probe request a warning signal. Slurm sends
+# USR2 to job steps, where Lightning's existing handler saves and requeues.
+if [[ -z ${SLURM_JOB_ID:-} ]]; then
+    case "${1:-}" in
+        probe-requeue|requeue)
+            logs="${WORK:?WORK must be set}/XuanJi/data/logs"
+            mkdir -p "$logs"
+            if [[ $1 == probe-requeue ]]; then
+                exec sbatch --job-name=probe-requeue --nodes=1 --ntasks-per-node=1 \
+                    --gres=gpu:1 --time=00:03:00 --signal=USR2@90 --requeue \
+                    --open-mode=append --output="$logs/probe-%j.log" \
+                    --error="$logs/probe-%j.log" "${BASH_SOURCE[0]}" probe-requeue
+            fi
+            exec sbatch --nodes="${H100_NODES:-1}" --ntasks-per-node=4 --gres=gpu:4 \
+                --signal=USR2@600 --requeue --open-mode=append \
+                --output="$logs/det1p5-%j.out" --error="$logs/det1p5-%j.err" \
+                "${BASH_SOURCE[0]}" "$@"
+            ;;
+    esac
+fi
+if [[ ${1:-} == probe-requeue ]]; then
+    marker="${WORK:?}/XuanJi/data/logs/probe-${SLURM_JOB_ID}.requested"
+    echo "job=$SLURM_JOB_ID restart_count=${SLURM_RESTART_COUNT:-0}"
+    if (( ${SLURM_RESTART_COUNT:-0} > 0 )); then
+        [[ -f $marker ]] || { echo "FAIL: restarted without USR2 request"; exit 1; }
+        echo "PASS: USR2 received and same job restarted"
+        exit 0
+    fi
+    # A persistent marker prevents a second request even if the counter is lost.
+    exec srun --ntasks=1 bash -c '
+        marker=$1
+        request_restart() {
+            trap "" USR2
+            (set -C; echo "$SLURM_JOB_ID" > "$marker") || exit 1
+            echo "Received USR2, requesting requeue of $SLURM_JOB_ID"
+            scontrol requeue "$SLURM_JOB_ID" || exit 1
+            sleep 60
+            echo "FAIL: requeue did not restart job"
+            exit 1
+        }
+        trap request_restart USR2
+        echo "Waiting for Slurm USR2"
+        while true; do sleep 1; done
+    ' bash "$marker"
+fi
 # Select A100 resources before Slurm allocates the job.
 if [[ ${1:-} == a100 ]]; then
     if [[ -n ${SLURM_JOB_ID:-} ]]; then
@@ -31,18 +79,27 @@ if [[ ${1:-} == a100 ]]; then
     fi
     shift
     case "${1:-}" in
-        train|smoke) gpus=8 ;;
+        train|smoke|requeue) gpus=8 ;;
         forecast) gpus=1 ;;
-        *) echo "Use bash train_1p5.sbatch a100 train|smoke|forecast" >&2; exit 2 ;;
+        *) echo "Use bash train_1p5.sbatch a100 train|requeue|smoke|forecast" >&2; exit 2 ;;
     esac
     export GPU_ARCH=a100
+    requeue_opts=()
+    if [[ $1 == requeue ]]; then
+        requeue_opts=(--signal=USR2@600 --requeue --open-mode=append)
+    fi
     exec sbatch --constraint=a100 --account=jwo@a100 --qos=qos_gpu_a100-t3 \
         --nodes=1 --ntasks-per-node="$gpus" --gres="gpu:$gpus" \
-        --cpus-per-task=8 "${BASH_SOURCE[0]}" "$@"
+        --cpus-per-task=8 "${requeue_opts[@]}" "${BASH_SOURCE[0]}" "$@"
 fi
 mode=${1:-smoke}
 if [[ $# -gt 0 ]]; then shift; fi
 overrides=("$@")
+auto_resume=false
+if [[ $mode == requeue ]]; then
+    auto_resume=true
+    mode=train
+fi
 case "$mode" in
     check) ;;
     smoke|train|forecast)
@@ -56,6 +113,8 @@ case "$mode" in
         esac
         eval "$(conda shell.bash hook)"
         conda activate "${JZ_ENV:-MyModel}"
+        # Keep checkpoint and Dask scratch on WORK with room for AF_UNIX socket names.
+        export TMPDIR="${WORK:?WORK must be set}/tmp_${SLURM_JOB_ID}"
         # Preload Conda's C++ runtime for Python only, leaving srun's library paths intact.
         task_python=(env "LD_PRELOAD=${CONDA_PREFIX}/lib/libstdc++.so.6${LD_PRELOAD:+:${LD_PRELOAD}}" python)
         ;;
@@ -158,10 +217,8 @@ if [[ "$mode" == forecast ]]; then
     echo "model=$model run=$run ckpt=$ckpt python=$(command -v python)"
     echo "forecast=$store"
     if [[ -f COMMIT ]]; then cat COMMIT; fi
-    # Keep Dask spill files off the compute node's small temporary disk.
-    export TMPDIR="$fc_dir/tmp_${SLURM_JOB_ID}"
     export DASK_TEMPORARY_DIRECTORY="$TMPDIR"
-    mkdir -p "$TMPDIR"
+    mkdir -p "$TMPDIR" "$fc_dir"
     echo "TMPDIR=$TMPDIR DASK_TEMPORARY_DIRECTORY=$DASK_TEMPORARY_DIRECTORY"
     printf '%q ' "${task_python[@]}" -m MyModel.trusted_forecast_cli "${args[@]}" \
         > "$fc_dir/command-${SLURM_JOB_ID}.txt"
@@ -170,6 +227,38 @@ if [[ "$mode" == forecast ]]; then
 fi
 
 ckpt=${CKPT_PATH:-null}
+restart_count=${SLURM_RESTART_COUNT:-0}
+if [[ $auto_resume == true ]]; then
+    for arg in "${overrides[@]}"; do
+        case "$arg" in
+            ckpt_path=*|trainer.default_root_dir=*)
+                echo "For requeue use CKPT_PATH and EXP_NAME instead of $arg" >&2
+                exit 2 ;;
+        esac
+    done
+    # Only accept a new Lightning HPC checkpoint produced during this attempt.
+    # An explicit CKPT_PATH is the starting point for the first allocation only.
+    state="$run/.requeue-$SLURM_JOB_ID"
+    latest=0
+    for path in "$run"/hpc_ckpt_*.ckpt; do
+        [[ ${path##*/} =~ ^hpc_ckpt_([0-9]+)\.ckpt$ ]] || continue
+        version=$((10#${BASH_REMATCH[1]}))
+        if (( version > latest )); then latest=$version; fi
+    done
+    if (( restart_count > 0 )); then
+        if ! read -r previous baseline < "$state" ||
+           (( previous + 1 != restart_count || latest <= baseline )); then
+            echo "No new HPC checkpoint for job $SLURM_JOB_ID. Refusing stale restart." >&2
+            exit 1
+        fi
+        ckpt="$run/hpc_ckpt_${latest}.ckpt"
+        [[ -s $ckpt ]] || { echo "Empty checkpoint: $ckpt" >&2; exit 1; }
+    elif [[ $ckpt == null && $latest != 0 ]]; then
+        echo "Existing HPC checkpoints. Set CKPT_PATH or use a new EXP_NAME." >&2
+        exit 1
+    fi
+    echo "job=$SLURM_JOB_ID restart_count=$restart_count ckpt_path=$ckpt"
+fi
 if [[ "$mode" == smoke ]]; then
     ckpt=null
     extra+=(trainer.max_steps=2 +trainer.limit_train_batches=2
@@ -226,10 +315,14 @@ print("flow_train", flow_train.__file__, "flow_core", flow_core.__file__)
 PY
     exec python -m flow_train --cfg job --resolve "${args[@]}"
 fi
-# Keep fsspec temporary files on the same filesystem as the checkpoints.
-export TMPDIR="$run/tmp_${SLURM_JOB_ID}"
-mkdir -p "$TMPDIR" "$out/wandb"
+mkdir -p "$TMPDIR" "$run" "$out/wandb"
 echo "TMPDIR=$TMPDIR"
-printf '%q ' "${task_python[@]}" -m flow_train "${args[@]}" > "$run/command-${SLURM_JOB_ID}.txt"
+command_id=$SLURM_JOB_ID
+if [[ $auto_resume == true ]]; then
+    printf '%s %s\n' "$restart_count" "$latest" > "$state.tmp"
+    mv "$state.tmp" "$state"
+    if (( restart_count > 0 )); then command_id+="-$restart_count"; fi
+fi
+printf '%q ' "${task_python[@]}" -m flow_train "${args[@]}" > "$run/command-${command_id}.txt"
 srun --kill-on-bad-exit=1 "${task_python[@]}" -m flow_train "${args[@]}"
 
