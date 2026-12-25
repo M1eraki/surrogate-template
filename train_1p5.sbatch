@@ -13,6 +13,7 @@
 
 # Run from the checkout root. Usage:
 #   MODEL=swin sbatch train_1p5.sbatch smoke  # or MODEL=samearch, MODEL=geoarches
+#   MODEL=flow BATCH_SIZE=1 sbatch train_1p5.sbatch smoke  # 1.5 degree flow matching
 #   sbatch train_1p5.sbatch smoke|train
 #   sbatch --ntasks-per-node=1 --gres=gpu:1 train_1p5.sbatch forecast
 #   bash train_1p5.sbatch a100 train [Hydra overrides...]  # 8 GPUs
@@ -156,6 +157,14 @@ case "$model" in
         experiment=same_arch_swin_unet_1p5
         extra=("network.use_checkpoint=${CHECKPOINT_BLOCKS:-false}")
         ;;
+    flow)
+        if [[ $mode == forecast ]]; then
+            echo "MODEL=flow supports training only. Flow inference requires a velocity integrator." >&2
+            exit 2
+        fi
+        experiment=same_arch_flow_swin_unet_1p5
+        extra=("network.use_checkpoint=${CHECKPOINT_BLOCKS:-true}")
+        ;;
     swin)
         experiment=same_arch_swin_1p5
         extra=("network.use_checkpoint=${CHECKPOINT_BLOCKS:-true}")
@@ -164,7 +173,7 @@ case "$model" in
         experiment=geoarches_det_swin_1p5
         extra=("network.gradient_checkpointing=${CHECKPOINT_BLOCKS:-true}")
         ;;
-    *) echo "MODEL must be samearch, swin or geoarches" >&2; exit 2 ;;
+    *) echo "MODEL must be samearch, flow, swin or geoarches" >&2; exit 2 ;;
 esac
 name=${EXP_NAME:-${model}_1p5_4c17ea1_001}
 if [[ "$mode" == smoke ]]; then
@@ -305,7 +314,9 @@ from scipy.special import sph_harm_y
 import flow_core, flow_train, MyModel.data
 from MyModel.networks.same_arch_swin_unet import SameArchSwinUNet
 from MyModel.modules.pole_cropped_train_module import PoleCroppedSameArchTrainModule
-if sys.argv[1] == "swin":
+if sys.argv[1] == "flow":
+    from MyModel.modules.pole_cropped_flow_train_module import PoleCroppedFlowTrainModule
+elif sys.argv[1] == "swin":
     from MyModel.networks.same_arch_swin import SameArchSwin
 elif sys.argv[1] == "geoarches":
     import axial_attention
