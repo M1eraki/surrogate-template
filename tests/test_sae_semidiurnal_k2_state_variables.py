@@ -216,6 +216,14 @@ def _close() -> None:
     plt.close("all")
 
 
+def _map_axes(figure: plt.Figure) -> list[plt.Axes]:
+    r'''Map axes of ``plot_maps``, in drawing order (bars left out).'''
+    return [axis for axis in figure.axes
+            if any(isinstance(item, QuadMesh)
+                   for item in axis.collections)
+            and axis.get_ylabel() == ""]
+
+
 # -----------------------------------------------------------
 # Functional tests
 # -----------------------------------------------------------
@@ -511,26 +519,47 @@ class TestStateVariablesUnittest:
             self,
             tmp_path: pathlib.Path,
     ) -> None:
-        r'''Feature map, 4 + 4 per level maps, a bar and notes each.'''
+        r'''Feature map and one W map per level, a bar and a note each.'''
         table = _make_table()
 
         figure = sv.plot_maps(7, _make_feature_fields()[7][1], 0.3,
-                              _make_variable_fields(), table, [850, 50],
-                              tmp_path / "m.png", 20)
+                              _make_variable_fields(), table,
+                              [850, 500, 200, 50], tmp_path / "m.png", 20)
 
-        maps = [axis for axis in figure.axes
-                if any(isinstance(item, QuadMesh)
-                       for item in axis.collections)
-                and axis.get_ylabel() == ""]
+        maps = _map_axes(figure)
         titles = [axis._left_title.get_text() for axis in maps]
-        notes = [len(axis.texts) for axis in maps]
+        notes = [[text.get_text() for text in axis.texts] for axis in maps]
         n_axes = len(figure.axes)
         _close()
-        assert len(maps) == 13
-        assert n_axes == 26
-        assert titles[:3] == ["(a) Feature #7", "(b) U10", "(c) V10"]
-        assert titles[-1] == "(m) W 50 hPa"
-        assert notes == [1] + [2] * 12
+        assert len(maps) == 5
+        assert n_axes == 10
+        assert titles == ["(a) Feature #7", "(b) W 850 hPa",
+                          "(c) W 500 hPa", "(d) W 200 hPa", "(e) W 50 hPa"]
+        assert [len(texts) for texts in notes] == [1] * 5
+        assert all(texts[0].startswith("r = ") for texts in notes[1:])
+        assert not any("gamma" in texts[0] for texts in notes)
+
+    def test_plot_maps_centres_feature_above_two_columns(
+            self,
+            tmp_path: pathlib.Path,
+    ) -> None:
+        r'''Feature centred on top; W maps two per row, reading order.'''
+        figure = sv.plot_maps(7, _make_feature_fields()[7][1], 0.3,
+                              _make_variable_fields(), _make_table(),
+                              [850, 500, 200, 50], tmp_path / "m.png", 20)
+
+        boxes = [axis.get_position() for axis in _map_axes(figure)]
+        _close()
+        top, first, second, third, fourth = boxes
+        assert 0.5 * (top.x0 + top.x1) == pytest.approx(
+            0.5 * (first.x0 + second.x1))
+        assert top.y0 > first.y1
+        assert first.y0 == pytest.approx(second.y0)
+        assert third.y0 == pytest.approx(fourth.y0)
+        assert third.y1 < first.y0
+        assert (first.x0, second.x0) == pytest.approx((third.x0,
+                                                       fourth.x0))
+        assert second.x0 > first.x1
 
     def test_plot_maps_scales_are_symmetric_per_panel(
             self,
@@ -551,7 +580,7 @@ class TestStateVariablesUnittest:
             if title and meshes:
                 norms[title] = meshes[0].norm
         _close()
-        w500 = norms["(i) W 500 hPa"]
+        w500 = norms["(b) W 500 hPa"]
         expected = np.abs(variables["W"]["k2"][LEVELS.index(500)]).max()
         assert w500.vmax == pytest.approx(expected)
         assert w500.vmin == -w500.vmax
@@ -711,6 +740,21 @@ class TestStateVariablesErrors:
 
 class TestStateVariablesEdgeCases:
     r'''Boundary inputs.'''
+
+    def test_plot_maps_odd_level_count_starts_a_new_row(
+            self,
+            tmp_path: pathlib.Path,
+    ) -> None:
+        r'''Three levels: the third map sits alone under the first.'''
+        figure = sv.plot_maps(7, _make_feature_fields()[7][1], 0.3,
+                              _make_variable_fields(), _make_table(),
+                              [850, 500, 200], tmp_path / "m.png", 20)
+
+        boxes = [axis.get_position() for axis in _map_axes(figure)]
+        _close()
+        assert len(boxes) == 4
+        assert boxes[3].x0 == pytest.approx(boxes[1].x0)
+        assert boxes[3].y1 < boxes[1].y0
 
     def test_single_level_analysis(
             self,

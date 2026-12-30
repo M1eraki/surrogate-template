@@ -17,6 +17,7 @@ level_ch: 6
 n_concatenated_states: 0
 final_interpolation: false
 use_constant_masks: false
+constant_masks_path: ${data.data_path}/archesweather_constant_masks_unrolled_lonlat_240x120.pt
 droppath_coeff: 0.2
 dropout: 0.0
 depth_multiplier: 1

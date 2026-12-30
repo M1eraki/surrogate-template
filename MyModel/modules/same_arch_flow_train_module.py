@@ -99,6 +99,12 @@ class SameArchFlowTrainModule(TrainingModule):
         self.surface_var_indices = tuple(
             int(idx) for idx in surface_var_indices
         )
+        # Keep Hydra ListConfig objects out of Lightning checkpoints.
+        self.hparams.update(
+            level_var_indices=list(self.level_var_indices),
+            surface_var_indices=list(self.surface_var_indices),
+            betas=list(self.betas),
+        )
         self.level_count = int(level_count)
         self.surface_level_index = int(surface_level_index)
         self.loss_pow = int(loss_pow)

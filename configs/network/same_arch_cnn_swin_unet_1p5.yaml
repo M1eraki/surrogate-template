@@ -1,0 +1,34 @@
+_target_: MyModel.networks.same_arch_cnn_swin_unet.SameArchCNNSwinUNet
+
+level_variable_indices: [0, 1, 2, 3, 4, 5]
+surface_variable_indices: [6, 7, 8, 9]
+level_count: 13
+raw_grid_shape: [240, 121]
+coord_source_path: null
+pole_index: 0
+expected_pole_lat: -90.0
+# Input-only fields already aligned to the cropped longitude-major grid.
+use_constant_masks: false
+constant_masks_path: ${data.data_path}/archesweather_constant_masks_unrolled_lonlat_240x120.pt
+
+# Cropped field 240x120 -> 2x2 patches -> strided CNN -> 60x30 tokens.
+embed_dim: 768
+cnn_depth: 4
+depth: 48
+n_heads: 8
+window_size: [6, 6]
+shift_size: [3, 3]
+mlp_ratio: 4
+long_residual_interval: 12
+long_residual_scale: 1.0
+dropout: 0.0
+
+# Token centres are at 4*i + 0.5 in cropped grid indices.
+rope_max_l: 13
+rope_alpha: 0.025
+
+# The flow experiment overrides input/output channels and enables time gates.
+use_time: false
+n_embedding: 256
+wave_length: 0.1
+use_checkpoint: true

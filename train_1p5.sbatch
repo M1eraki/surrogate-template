@@ -21,12 +21,47 @@
 #   bash train_1p5.sbatch probe-requeue                   # H100, one restart only
 #   H100_NODES=2 bash train_1p5.sbatch requeue [Hydra overrides...]
 #   bash train_1p5.sbatch a100 requeue [Hydra overrides...]
+#   AUTO_FORECAST=true bash train_1p5.sbatch a100 requeue  # set EXP_NAME and INIT_END
 # "bash train_1p5.sbatch check" uses the currently activated Python.
 # Outputs below OUT_DIR:
 #   models/<EXP_NAME>/          checkpoints and hydra config (smoke, train)
 #   wandb/                      offline wandb runs (smoke, train)
-#   forecasts/<FORECAST_NAME>/  forecast.zarr and hydra config (forecast)
+# Forecasts go to FORECAST_ROOT (default $SCRATCH/XuanJi/forecasts).
 set -eo pipefail
+# Submit dependencies once from the login node. Requeues retain the training job ID.
+submit_training_chain() {
+    local forecast=${AUTO_FORECAST:-false} archive=${AUTO_ARCHIVE_MODEL:-false}
+    if [[ $forecast != true && $archive != true ]]; then
+        exec sbatch "$@"
+    fi
+    : "${EXP_NAME:?Set EXP_NAME for dependent jobs}"
+    local job logs
+    if [[ $forecast == true ]]; then
+        [[ ${MODEL:-samearch} != flow ]] || { echo "Flow inference is unavailable" >&2; exit 2; }
+        : "${SCRATCH:?Set SCRATCH}"
+        logs="${OUT_DIR:-$WORK/XuanJi/data}/logs"
+        mkdir -p "$logs"
+        set -- --open-mode=append --output="$logs/train-%j.out" --error="$logs/train-%j.err" "$@"
+        export REQUIRE_TRAINING_COMPLETE=1
+    fi
+    job=$(sbatch --parsable "$@")
+    job=${job%%;*}
+    echo "Training job $job"
+    [[ $job =~ ^[0-9]+$ ]] || exit 1
+    if [[ $forecast == true ]]; then
+        # Training resume options and Hydra overrides must not select forecast weights.
+        unset CKPT_PATH TRUSTED_FLOW_CKPT REQUIRE_TRAINING_COMPLETE
+        FORECAST_AFTER_JOB="$job" BATCH_SIZE="${FORECAST_BATCH_SIZE:-8}" \
+            bash submit_forecast_pipeline.sh
+    fi
+    if [[ $archive == true ]]; then
+        exec sbatch --job-name=archive_model --account=jwo@h100 --partition=prepost \
+            --dependency="afterok:$job" --kill-on-invalid-dep=yes \
+            --output="archive-model-%j.out" --error="archive-model-%j.err" \
+            archive_models.sbatch "$EXP_NAME"
+    fi
+    exit 0
+}
 # Only opt-in training and the probe request a warning signal. Slurm sends
 # USR2 to job steps, where Lightning's existing handler saves and requeues.
 if [[ -z ${SLURM_JOB_ID:-} ]]; then
@@ -40,7 +75,7 @@ if [[ -z ${SLURM_JOB_ID:-} ]]; then
                     --open-mode=append --output="$logs/probe-%j.log" \
                     --error="$logs/probe-%j.log" "${BASH_SOURCE[0]}" probe-requeue
             fi
-            exec sbatch --nodes="${H100_NODES:-1}" --ntasks-per-node=4 --gres=gpu:4 \
+            submit_training_chain --nodes="${H100_NODES:-1}" --ntasks-per-node=4 --gres=gpu:4 \
                 --signal=USR2@600 --requeue --open-mode=append \
                 --output="$logs/det1p5-%j.out" --error="$logs/det1p5-%j.err" \
                 "${BASH_SOURCE[0]}" "$@"
@@ -85,11 +120,12 @@ if [[ ${1:-} == a100 ]]; then
         *) echo "Use bash train_1p5.sbatch a100 train|requeue|smoke|forecast" >&2; exit 2 ;;
     esac
     export GPU_ARCH=a100
+    if [[ $1 != train && $1 != requeue ]]; then unset AUTO_ARCHIVE_MODEL AUTO_FORECAST; fi
     requeue_opts=()
     if [[ $1 == requeue ]]; then
         requeue_opts=(--signal=USR2@600 --requeue --open-mode=append)
     fi
-    exec sbatch --constraint=a100 --account=jwo@a100 --qos=qos_gpu_a100-t3 \
+    submit_training_chain --constraint=a100 --account=jwo@a100 --qos=qos_gpu_a100-t3 \
         --nodes=1 --ntasks-per-node="$gpus" --gres="gpu:$gpus" \
         --cpus-per-task=8 "${requeue_opts[@]}" "${BASH_SOURCE[0]}" "$@"
 fi
@@ -114,8 +150,17 @@ case "$mode" in
         esac
         eval "$(conda shell.bash hook)"
         conda activate "${JZ_ENV:-MyModel}"
-        # Keep checkpoint and Dask scratch on WORK with room for AF_UNIX socket names.
-        export TMPDIR="${WORK:?WORK must be set}/tmp_${SLURM_JOB_ID}"
+        # A fresh shared directory per allocation, including requeues.
+        tmp_parent=${JOB_TMP_ROOT:-${SCRATCH:?SCRATCH must be set}}
+        [[ $tmp_parent = /* ]] || { echo "Use an absolute JOB_TMP_ROOT" >&2; exit 1; }
+        mkdir -p "$tmp_parent"
+        job_tmp=$(mktemp -d "$tmp_parent/j${SLURM_JOB_ID}.XXXXXX")
+        trap 'rm -rf --one-file-system -- "$job_tmp"' EXIT
+        if (( ${#job_tmp} > 72 )); then
+            echo "Set JOB_TMP_ROOT to a shorter shared path for AF_UNIX sockets" >&2
+            exit 1
+        fi
+        export TMPDIR="$job_tmp"
         # Preload Conda's C++ runtime for Python only, leaving srun's library paths intact.
         task_python=(env "LD_PRELOAD=${CONDA_PREFIX}/lib/libstdc++.so.6${LD_PRELOAD:+:${LD_PRELOAD}}" python)
         ;;
@@ -124,7 +169,7 @@ esac
 set -u
 cd "${REPO_DIR:-${SLURM_SUBMIT_DIR:-$PWD}}"
 if [[ "$mode" == forecast ]]; then
-    need=(configs/forecast.yaml MyModel/trusted_forecast_cli.py
+    need=(configs/forecast.yaml MyModel/trusted_forecast_cli.py scripts/check_forecast_archives.py
         flow-core/flow_core/__init__.py flow-forecast/flow_forecast/__main__.py)
     splits=(test)
 else
@@ -137,8 +182,11 @@ for item in "${need[@]}"; do
 done
 export PYTHONPATH="$PWD:$PWD/flow-core:$PWD/flow-train:$PWD/flow-forecast"
 export OMP_NUM_THREADS=1 PYTHONUNBUFFERED=1 HYDRA_FULL_ERROR=1
-data_dir=${DATA_DIR:-/lustre/fswork/projects/rech/jwo/ukv19eg/data/more_level_data}
-out=${OUT_DIR:-/lustre/fswork/projects/rech/jwo/ukv19eg/XuanJi/data}
+work_root=${WORK:-/lustre/fswork/projects/rech/jwo/ukv19eg}
+data_dir=${DATA_DIR:-$work_root/data/more_level_data}
+out=${OUT_DIR:-$work_root/XuanJi/data}
+model_root=${MODEL_ROOT:-$out/models}
+[[ "$model_root" = /* ]] || { echo "Use an absolute MODEL_ROOT" >&2; exit 1; }
 [[ "$data_dir" = /* && "$out" = /* ]] || { echo "Use absolute paths" >&2; exit 1; }
 items=(mean_std_all_timefirst_spatial_avg_from_wb2_train_same_arch_240_121.pt)
 for split in "${splits[@]}"; do
@@ -179,7 +227,7 @@ name=${EXP_NAME:-${model}_1p5_4c17ea1_001}
 if [[ "$mode" == smoke ]]; then
     name="${name}_smoke_${SLURM_JOB_ID}"
 fi
-run="$out/models/$name"
+run="$model_root/$name"
 
 if [[ "$mode" == forecast ]]; then
     if [[ "${SLURM_NTASKS_PER_NODE:-1}" != 1 ]]; then
@@ -188,7 +236,13 @@ if [[ "$mode" == forecast ]]; then
         exit 1
     fi
     fc_name=${FORECAST_NAME:-$name}
-    fc_dir="$out/forecasts/$fc_name"
+    forecast_root=${FORECAST_ROOT:-${SCRATCH:?}/XuanJi/forecasts}
+    [[ $forecast_root = /* && $fc_name =~ ^[[:alnum:]][[:alnum:]_.-]*$ ]] || exit 2
+    fc_dir="$forecast_root/$fc_name"
+    mkdir -p "$forecast_root"
+    exec 8>>"$forecast_root/.$fc_name.lock"
+    flock -n 8 || { echo "Forecast in use: $fc_name" >&2; exit 1; }
+    [[ ! -L "$fc_dir" ]] || exit 1
     store="$fc_dir/forecast.zarr"
     ckpt=${CKPT_PATH:-$run/best.ckpt}
     restart=${RESTART:-false}
@@ -231,8 +285,17 @@ if [[ "$mode" == forecast ]]; then
     echo "TMPDIR=$TMPDIR DASK_TEMPORARY_DIRECTORY=$DASK_TEMPORARY_DIRECTORY"
     printf '%q ' "${task_python[@]}" -m MyModel.trusted_forecast_cli "${args[@]}" \
         > "$fc_dir/command-${SLURM_JOB_ID}.txt"
-    exec srun --kill-on-bad-exit=1 \
-        "${task_python[@]}" -m MyModel.trusted_forecast_cli "${args[@]}"
+    # Invalidate any previous success before restarting an existing store.
+    printf 'running %s\n' "$SLURM_JOB_ID" > "$fc_dir/.forecast-status"
+    srun --kill-on-bad-exit=1 \
+        "${task_python[@]}" -m MyModel.trusted_forecast_cli "${args[@]}" |
+        tee "$fc_dir/forecast-${SLURM_JOB_ID}.log"
+    grep -Fq 'Completeness check passed' "$fc_dir/forecast-${SLURM_JOB_ID}.log" ||
+        { echo "Missing final forecast completeness check" >&2; exit 1; }
+    python -B scripts/check_forecast_archives.py --check-config "$store"
+    printf 'complete %s\n' "$SLURM_JOB_ID" > "$fc_dir/.forecast-status.tmp"
+    mv -T "$fc_dir/.forecast-status.tmp" "$fc_dir/.forecast-status"
+    exit 0
 fi
 
 ckpt=${CKPT_PATH:-null}

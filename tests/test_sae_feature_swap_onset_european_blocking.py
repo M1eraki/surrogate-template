@@ -183,6 +183,24 @@ def _make_onset_table() -> pd.DataFrame:
 class TestOnsetSwapFunctional:
     r'''A sweep with synthetic forecasts and diagnostics.'''
 
+    def test_onset_map_columns(self) -> None:
+        args = onset.build_parser().parse_args([
+            "--init-group", "non_blocking", "--max-lead-days", "10",
+        ])
+        leads, heading = onset._init_map_spec(args)
+        assert heading == "Non-blocking initialization"
+        assert leads == [1, 3, 5, 7]
+        with onset._paper_style():
+            for init in (None, pd.Timestamp("2020-01-01")):
+                assert onset.z500_maps._column_titles(init, leads) == [
+                    "(a) Lead 1 d", "(b) Lead 3 d", "(c) Lead 5 d", "(d) Lead 7 d",
+                ]
+                for row, letters in enumerate(("abcd", "efgh", "ijkl", "mnop", "qrst")):
+                    assert onset.z500_maps._column_titles(init, leads, row=row) == [
+                        f"({letter}) Lead {day} d" for letter, day in zip(letters, leads)
+                    ]
+        assert onset.z500_maps._column_titles(None, leads, row=1) == []
+
     def test_run_sweep_measures_suppressed_onset(
             self,
             tmp_path: pathlib.Path,
@@ -281,7 +299,7 @@ class TestOnsetSwapFunctional:
                             lambda args, hours=None: None)
         args = onset.build_parser().parse_args([
             "--init-group", "blocking", "--gammas", "1",
-            "--max-lead-days", "3", "--dpi", "30",
+            "--max-lead-days", "3", "--dpi", "30", "--no-init-maps",
         ])
         inits = [pd.Timestamp("2020-02-01")]
         baseline = {inits[0]: {
@@ -309,11 +327,12 @@ class TestOnsetSwapFunctional:
         monkeypatch.setattr(onset.fmod, "plot_difference_maps",
                             _record_maps)
 
-        map_titles = []
-        monkeypatch.setattr(
-            onset.fswap.z500_maps, "plot_init_maps",
-            lambda *parts, **options: map_titles.append(parts[4]),
-        )
+        map_specs = []
+        for name in ("plot_init_maps", "plot_mean_init_maps"):
+            monkeypatch.setattr(
+                onset.fswap.z500_maps, name,
+                lambda *parts, **options: map_specs.append((parts[4], parts[6])),
+            )
 
         onset.main(["--replot-dir", str(tmp_path), "--dpi", "30"])
 
@@ -321,9 +340,7 @@ class TestOnsetSwapFunctional:
         assert titles[0] == (
             "Forecasts from Day −1 of blocking events (1 cases)"
         )
-        assert map_titles == [
-            "Forecasts from Day −1 of blocking events (2020-02-01 00 UTC)",
-        ]
+        assert map_specs == [("Blocking initialization", [1, 3])] * 2
 
     def test_run_sweep_draws_one_gamma_per_feature(
             self,

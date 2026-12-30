@@ -38,6 +38,8 @@ def parse_args():
     p.add_argument("--label", default="XuanJi")
     p.add_argument("--init-time", default="2020-01-01 00:00:00")
     p.add_argument("--var-name", default="geopotential")
+    p.add_argument("--height", action="store_true", help="Convert geopotential to height in metres.")
+    p.add_argument("--require-days", type=int, help="Require every daily lead from day 1 through N.")
     p.add_argument("--level", type=int, help="Exact pressure level in hPa, default 500 for geopotential.")
     p.add_argument("--vmin", type=float)
     p.add_argument("--vmax", type=float)
@@ -52,12 +54,14 @@ def parse_args():
         a.forecast_path /= "forecast.zarr"
     if a.var_name == "geopotential" and a.level is None:
         a.level = 500
+    if a.height and a.var_name != "geopotential":
+        p.error("--height requires geopotential")
     if (a.var_name in SURFACE) != (a.level is None):
         p.error("Use --level only for pressure-level fields. It is required for those fields.")
     if a.fps <= 0 or (a.max_frames is not None and a.max_frames < 1):
         p.error("--fps and --max-frames must be positive.")
     if (a.var_name, a.level) not in STYLES and None in (a.vmin, a.vmax):
-        p.error("For other fields provide --vmin and --vmax in native units.")
+        p.error("For other fields provide --vmin and --vmax in plotted units.")
     if a.output and a.output.suffix.lower() != ".mp4":
         p.error("--output must end in .mp4")
     return a
@@ -95,6 +99,9 @@ def render(a):
         raise ValueError("Expected increasing unique lead times with at least one 00 UTC forecast.")
     if len(daily) > 1 and not (valid[daily].diff()[1:] == pd.Timedelta(days=1)).all():
         raise ValueError("Missing daily lead times in forecast.")
+    if a.require_days is not None and not leads[daily].equals(
+            pd.timedelta_range("1D", periods=a.require_days, freq="1D")):
+        raise ValueError(f"Expected daily forecasts from day 1 through {a.require_days}.")
     daily = daily[:a.max_frames]
     dates = valid[daily]
     print(f"{init} UTC | {len(dates)} frames | {dates[0]} through {dates[-1]} UTC", flush=True)
@@ -116,6 +123,8 @@ def render(a):
     key = (a.var_name, a.level)
     title, unit, cmap, low, high, offset = STYLES.get(
         key, (a.var_name + (f" {a.level} hPa" if a.level else ""), "", "coolwarm", None, None, 0))
+    if a.height:
+        title, unit, low, high = f"Z{a.level}", "m", 4900, 6000
     low = a.vmin if a.vmin is not None else low
     high = a.vmax if a.vmax is not None else high
     if not low < high:
@@ -166,6 +175,8 @@ def render(a):
                                f"      •      Valid  {date:%Y-%m-%d %H} UTC")
                 for j, (label, arr, idx) in enumerate(panels):
                     grid, z = get_frame(arr, {k: v[i] for k, v in idx.items()}, offset)
+                    if a.height:
+                        z = z / 9.80665
                     if z.count() == 0:
                         raise ValueError(f"{label}: all values invalid at {date}. Check the store.")
                     if z.count() < z.size:

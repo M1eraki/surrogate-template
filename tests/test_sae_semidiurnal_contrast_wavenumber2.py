@@ -187,7 +187,7 @@ def _token_weights() -> np.ndarray:
 
 
 def _plot(tmp_path: pathlib.Path) -> plt.Figure:
-    r'''The 2 x 3 figure of the random fields.'''
+    r'''The wavenumber-2 figure of the random fields.'''
     fields = _make_fields()
     table = k2.statistics_table(fields, FEATURES, _token_weights(), 5)
     lon_edges, lat_edges = leading.patch_edges()
@@ -726,82 +726,83 @@ class TestContrastWavenumber2Unittest:
         np.testing.assert_allclose(lon, LONGITUDE)
         np.testing.assert_allclose(lat, LATITUDE)
 
-    def test_plot_has_six_maps_and_four_bars(
+    def test_plot_has_three_maps_and_a_bar_per_row(
             self,
             tmp_path: pathlib.Path,
     ) -> None:
-        r'''Panels (a)-(f) and a feature and an MSLP bar per row.'''
+        r'''MSLP D_k2 above the features' D_k2; one bar per row.'''
         figure = _plot(tmp_path)
 
-        letters = [axis._left_title.get_text() for axis in figure.axes[:6]]
-        bars = [axis.get_ylabel() for axis in figure.axes[6:]]
-        titles = [axis.get_title() for axis in figure.axes[:3]]
+        titles = [axis._left_title.get_text() for axis in figure.axes[:3]]
+        bars = [axis.get_ylabel() for axis in figure.axes[3:]]
         plt.close(figure)
-        assert letters == ["(a)", "(b)", "(c)", "(d)", "(e)", "(f)"]
-        assert bars == ["Activation", "hPa"] * 2
-        assert titles == ["Feature #7", "Feature #3", "ERA5 MSLP"]
+        assert titles == ["(a) ERA5 MSLP", "(b) SAE feature #7",
+                          "(c) SAE feature #3"]
+        assert bars == ["hPa", "Activation"]
 
-    def test_plot_features_share_a_symmetric_scale_per_row(
+    def test_plot_rows_share_a_symmetric_scale(
             self,
             tmp_path: pathlib.Path,
     ) -> None:
-        r'''One zero-centred norm per row for the features; MSLP apart.'''
+        r'''MSLP has its own zero-centred norm; the features share one.'''
         figure = _plot(tmp_path)
 
-        meshes = [_mesh(axis) for axis in figure.axes[:6]]
+        meshes = [_mesh(axis) for axis in figure.axes[:3]]
         norms = [mesh.norm for mesh in meshes]
         cmaps = {mesh.cmap.name for mesh in meshes}
         plt.close(figure)
         fields = _make_fields()
-        for row, suffix in enumerate(("", "_k2")):
-            limit = max(np.abs(fields[f"D_{name}{suffix}"]).max()
-                        for name in ("7", "3"))
-            first, second, mslp = norms[3 * row:3 * row + 3]
-            assert (first.vmin, first.vmax) == (second.vmin, second.vmax)
-            assert first.vmax == pytest.approx(limit)
-            assert first.vmin == -first.vmax
-            assert mslp.vmax == pytest.approx(
-                np.abs(fields[f"D_MSLP{suffix}"]).max())
-            assert mslp.vmin == -mslp.vmax
+        mslp, first, second = norms
+        assert mslp.vmax == pytest.approx(np.abs(fields["D_MSLP_k2"]).max())
+        assert mslp.vmin == -mslp.vmax
+        assert (first.vmin, first.vmax) == (second.vmin, second.vmax)
+        assert first.vmax == pytest.approx(
+            max(np.abs(fields[name]).max() for name in ("D_7_k2", "D_3_k2")))
+        assert first.vmin == -first.vmax
         assert cmaps == {"RdBu_r"}
 
     def test_plot_notes_r_and_r2_in_the_right_panels(
             self,
             tmp_path: pathlib.Path,
     ) -> None:
-        r'''r in (a), (b), (d), (e); R2 in (d)-(f); nothing in (c).'''
+        r'''R2 in every panel, r in the feature panels, nothing else.'''
         figure = _plot(tmp_path)
 
-        notes = [" ".join(text.get_text() for text in axis.texts
-                          if text.get_rotation() == 0)
-                 for axis in figure.axes[:6]]
+        notes = [" ".join(text.get_text() for text in axis.texts)
+                 for axis in figure.axes[:3]]
         plt.close(figure)
-        assert ["r = " in note for note in notes] == [
-            True, True, False, True, True, False]
-        assert ["$R_2$" in note for note in notes] == [
-            False, False, False, True, True, True]
-        assert ["$|\\gamma|$" in note for note in notes] == [
-            False, False, False, True, True, False]
-        assert notes[2] == ""
+        assert ["r = " in note for note in notes] == [False, True, True]
+        assert ["$R_2$" in note for note in notes] == [True, True, True]
+        assert not any("gamma" in note or "lambda" in note
+                       for note in notes)
+        assert [len(axis.texts) for axis in figure.axes[:3]] == [1, 1, 1]
 
-    def test_plot_row_labels_and_bars_do_not_collide(
+    def test_plot_centres_mslp_and_keeps_labels_apart(
             self,
             tmp_path: pathlib.Path,
     ) -> None:
-        r'''Row labels stay apart; the feature bar title clears MSLP.'''
+        r'''MSLP sits centred above the features; nothing collides.'''
         figure = _plot(tmp_path)
         figure.canvas.draw()
         renderer = figure.canvas.get_renderer()
 
-        labels = [text.get_window_extent(renderer)
-                  for axis in figure.axes[:6] for text in axis.texts
-                  if text.get_rotation() == 90]
-        bar_label = figure.axes[6].yaxis.label.get_window_extent(renderer)
-        mslp_box = figure.axes[2].get_window_extent(renderer)
+        maps = [axis.get_window_extent(renderer)
+                for axis in figure.axes[:3]]
+        titles = [axis._left_title.get_window_extent(renderer)
+                  for axis in figure.axes[:3]]
+        mslp_ticks = figure.axes[0].get_tightbbox(renderer)
+        bars = [axis.get_window_extent(renderer)
+                for axis in figure.axes[3:]]
         plt.close(figure)
-        assert len(labels) == 2
-        assert not labels[0].overlaps(labels[1])
-        assert bar_label.x1 < mslp_box.x0
+        centre = 0.5 * (maps[1].x0 + maps[2].x1)
+        assert 0.5 * (maps[0].x0 + maps[0].x1) == pytest.approx(
+            centre, abs=1.0)
+        assert maps[0].y0 > maps[1].y1
+        assert all(title.x1 <= box.x1 for title, box in zip(titles, maps))
+        assert mslp_ticks.y0 > max(titles[1].y1, titles[2].y1)
+        for bar, last in zip(bars, (maps[0], maps[2])):
+            assert bar.x0 > last.x1
+            assert bar.y0 == pytest.approx(last.y0, abs=1.0)
 
     def test_panel_note_uses_a_typographic_minus(self) -> None:
         r'''Negative r is written with U+2212 and R2 in percent.'''
@@ -813,21 +814,6 @@ class TestContrastWavenumber2Unittest:
         note = k2._panel_note(table, "3", "_k2")
 
         assert note == "r = \N{MINUS SIGN}0.80\n$R_2$ = 30%"
-
-    def test_phase_note_only_in_feature_wavenumber2_panels(self) -> None:
-        r'''|gamma| and the signed shift, none for row 1 or MSLP.'''
-        table = pd.DataFrame({
-            "statistic": ["coherence", "crest_shift_deg"],
-            "field": ["D_3_k2"] * 2, "reference": ["D_MSLP_k2"] * 2,
-            "value": [0.762, -45.4],
-        })
-
-        note = k2._phase_note(table, "3", "_k2")
-
-        assert note == ("$|\\gamma|$ = 0.76\n"
-                        "$\\Delta\\lambda$ = \N{MINUS SIGN}45°")
-        assert k2._phase_note(table, "3", "") == ""
-        assert k2._phase_note(table, k2.MSLP, "_k2") == ""
 
     def test_symmetric_norm_handles_zero_and_nan(self) -> None:
         r'''NaN is ignored; an all-zero map gets a tiny symmetric range.'''
@@ -1046,11 +1032,11 @@ class TestContrastWavenumber2Errors:
 class TestContrastWavenumber2EdgeCases:
     r'''Boundary inputs.'''
 
-    def test_single_feature_gets_two_columns(
+    def test_single_feature_sits_below_mslp(
             self,
             tmp_path: pathlib.Path,
     ) -> None:
-        r'''One feature and MSLP: four maps, r and R2 still drawn.'''
+        r'''One feature: MSLP right above it, r and R2 still drawn.'''
         fields = {key: value for key, value in _make_fields().items()
                   if not key.startswith("D_3")}
         table = k2.statistics_table(fields, [7], _token_weights(), 1)
@@ -1059,9 +1045,13 @@ class TestContrastWavenumber2EdgeCases:
         figure = k2.plot_contrast_maps([7], fields, table, lon_edges,
                                        lat_edges, tmp_path / "one.png", 20)
 
-        letters = [axis._left_title.get_text() for axis in figure.axes[:4]]
+        titles = [axis._left_title.get_text() for axis in figure.axes[:2]]
+        bars = [axis.get_ylabel() for axis in figure.axes[2:]]
+        lefts = [axis.get_position().x0 for axis in figure.axes[:2]]
         plt.close(figure)
-        assert letters == ["(a)", "(b)", "(c)", "(d)"]
+        assert titles == ["(a) ERA5 MSLP", "(b) SAE feature #7"]
+        assert bars == ["hPa", "Activation"]
+        assert lefts[0] == pytest.approx(lefts[1])
         assert len(table) == 7
 
     def test_wavenumber_fraction_of_zonally_uniform_field_is_nan(

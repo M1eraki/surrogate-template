@@ -26,7 +26,11 @@ def test_trend_rows_preserve_hourly_values_and_original_running_mean(tmp_path):
         assert len(fig.axes) == 7  # four upper panels, shared bar, two trends
         top, bottom = fig.subfigs
         assert len(top.axes) == 5
-        assert [a.get_title(loc='left') for a in bottom.axes] == ['(e) #6242', '(f) #4208']
+        assert [a.get_title(loc='left') for a in top.axes[:4] + bottom.axes] == [
+            '(a) #6242 (4th-1)', '(b) #4208 (4th-2)',
+            '(c) #6242 (4th-1)', '(d) #4208 (4th-2)',
+            '(e) #6242 (4th-1)', '(f) #4208 (4th-2)',
+        ]
         for axis, feature in zip(bottom.axes, [6242, 4208]):
             for scatter, hour in zip(axis.collections, [0, 6, 12, 18]):
                 np.testing.assert_array_equal(scatter.get_offsets()[:, 1],
